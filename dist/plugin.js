@@ -2455,6 +2455,16 @@ var capacitorGleap = (function (exports, core, Gleap$1) {
             }
         return t;
     };
+    /**
+     * The identity the plugin reports on the web: the user fields of the JavaScript SDK's session,
+     * without its credentials (gleapId, gleapHash, grant), and with `userId` always a string ('' for
+     * a guest), as on iOS and Android.
+     */
+    function pluginIdentityOf(session) {
+        const { gleapId: _gleapId, gleapHash: _gleapHash, grant: _grant, userId } = session, fields = __rest(session, ["gleapId", "gleapHash", "grant", "userId"]);
+        return Object.assign(Object.assign({}, fields), { userId: typeof userId === 'string' ? userId : '' });
+    }
+
     class GleapWeb extends core.WebPlugin {
         constructor() {
             super(...arguments);
@@ -2801,8 +2811,7 @@ var capacitorGleap = (function (exports, core, Gleap$1) {
         }
         async getIdentity() {
             // The JS SDK returns the session (user fields) plus gleapId/gleapHash/grant; the plugin exposes the user fields.
-            const _a = Gleap$1.getIdentity(), { gleapId: _gleapId, gleapHash: _gleapHash, grant: _grant } = _a, identity = __rest(_a, ["gleapId", "gleapHash", "grant"]);
-            return { identity: Object.assign({ userId: typeof identity.userId === 'string' ? identity.userId : '' }, identity) };
+            return { identity: pluginIdentityOf(Gleap$1.getIdentity()) };
         }
         async isUserIdentified() {
             return { isUserIdentified: Gleap$1.isUserIdentified() };

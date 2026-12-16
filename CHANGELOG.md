@@ -1,5 +1,19 @@
 # Changelog
 
+## 19.12.0
+All Gleap SDKs now share one version number; this release follows 19.5.1.
+With the native SDKs and the JavaScript SDK 19.12.0 (no plugin API changes):
+Reply buttons under a chat message's notification. A proactive chat message can carry up to three buttons, set up per message in the dashboard; a tap sends the button's text as the contact's reply and opens the conversation, opens a link, or closes the card.
+Notification cards show the whole chat message instead of two lines (a very long one ends with an ellipsis), a sender without a picture shows their initials, and a news notification shows the article's preview text under its title. On iOS and Android the cards fit the screen in every orientation, on tablets and on foldables, also when the app handles a rotation itself, as Capacitor apps do.
+App version on the contact (iOS and Android): session start sends the app's version and build, so audience rules in the dashboard can target contacts by app version.
+Protected conversation files open in the app (iOS and Android): a file from a conversation with authenticated files is downloaded with the session's file access and shown in the app.
+Fix (iOS): a logout while a session answer was being handled could bring the user who logged out back.
+CocoaPods: the Gleap iOS SDK 19.12.0 is not on CocoaPods trunk (read-only since December 2, 2026). Apps on CocoaPods add the `pod 'Gleap', :git => …, :tag => '19.12.0'` line from the README to their Podfile; Swift Package Manager apps need nothing.
+Fix (web): `getIdentity()` reports an empty `userId` for a guest, as its typing says, instead of `undefined`.
+Updated native iOS dependency to 19.12.0
+Updated native Android dependency to 19.12.0
+Updated the JavaScript SDK dependency to 19.12.0
+
 ## 19.5.1
 Documentation only: README, package description and doc comments name the Project ID (Settings → Project → General) and sign users in with `setUserJwt`. No code changes.
 

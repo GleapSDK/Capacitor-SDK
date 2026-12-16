@@ -3,6 +3,7 @@ import Gleap from 'gleap';
 
 import type { GleapEventCallback, GleapInitializeOptions, GleapPlugin, GleapUserJwtProviderBridge } from './definitions';
 import { resolveProjectId } from './projectId';
+import { pluginIdentityOf } from './webIdentity';
 
 export class GleapWeb extends WebPlugin implements GleapPlugin, GleapUserJwtProviderBridge {
   static callbacks: { [key: string]: GleapEventCallback } = {};
@@ -549,8 +550,7 @@ export class GleapWeb extends WebPlugin implements GleapPlugin, GleapUserJwtProv
     };
   }> {
     // The JS SDK returns the session (user fields) plus gleapId/gleapHash/grant; the plugin exposes the user fields.
-    const { gleapId: _gleapId, gleapHash: _gleapHash, grant: _grant, ...identity } = Gleap.getIdentity();
-    return { identity: { userId: typeof identity.userId === 'string' ? identity.userId : '', ...identity } };
+    return { identity: pluginIdentityOf(Gleap.getIdentity()) };
   }
 
   async isUserIdentified(): Promise<{ isUserIdentified: boolean }> {
