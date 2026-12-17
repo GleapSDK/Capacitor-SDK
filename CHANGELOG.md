@@ -1,5 +1,8 @@
 # Changelog
 
+## 19.12.1
+Fix (Android): switch `proguard-android.txt` to `proguard-android-optimize.txt` in `android/build.gradle` so apps on Capacitor 9 / Android Gradle Plugin 9 build cleanly (still compatible with Capacitor 7 and 8).
+
 ## 19.12.0
 All Gleap SDKs now share one version number; this release follows 19.5.1.
 With the native SDKs and the JavaScript SDK 19.12.0 (no plugin API changes):
