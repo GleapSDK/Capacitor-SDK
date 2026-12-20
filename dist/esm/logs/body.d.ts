@@ -8,7 +8,13 @@ export declare const BODY_PENDING = "[body pending]";
  * text: capture; unknown (no content type): capture when it decodes as UTF-8;
  * streaming / binary: never read, only a marker.
  */
-export declare type BodyKind = 'text' | 'unknown' | 'streaming' | 'binary';
+declare const BODY_KIND: {
+    readonly text: "text";
+    readonly unknown: "unknown";
+    readonly streaming: "streaming";
+    readonly binary: "binary";
+};
+export declare type BodyKind = (typeof BODY_KIND)[keyof typeof BODY_KIND];
 export declare function classifyContentType(contentType: unknown): BodyKind;
 export declare function markerForKind(kind: BodyKind): string | null;
 /** UTF-8 byte length without allocating an encoded copy. */
@@ -56,3 +62,4 @@ export declare function captureRequestBody(body: unknown, kind: BodyKind): strin
  * exceeds MAX_BODY_SIZE, so a huge response is not serialised in full.
  */
 export declare function stringifyJsonHead(value: unknown): string;
+export {};

@@ -4,6 +4,16 @@ export const BINARY_BODY_OMITTED = '[binary body omitted]';
 export const STREAMING_BODY_OMITTED = '[streaming body omitted]';
 export const BODY_NOT_CAPTURED = '[body not captured]';
 export const BODY_PENDING = '[body pending]';
+/**
+ * text: capture; unknown (no content type): capture when it decodes as UTF-8;
+ * streaming / binary: never read, only a marker.
+ */
+const BODY_KIND = {
+    text: 'text',
+    unknown: 'unknown',
+    streaming: 'streaming',
+    binary: 'binary',
+};
 const STREAMING_TYPES = [
     'text/event-stream',
     'application/x-ndjson',
@@ -50,8 +60,14 @@ export function utf8ByteLength(text) {
             bytes += 2;
         }
         else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
-            bytes += 4;
-            i++;
+            const next = text.charCodeAt(i + 1);
+            if (next >= 0xdc00 && next <= 0xdfff) {
+                bytes += 4;
+                i++;
+            }
+            else {
+                bytes += 3;
+            }
         }
         else {
             bytes += 3;
@@ -105,6 +121,9 @@ export function decodeUtf8(bytes, fatal, complete) {
  */
 export function bytesToBodyText(bytes, kind, complete, totalBytes) {
     const head = bytes.byteLength > MAX_BODY_SIZE ? bytes.subarray(0, MAX_BODY_SIZE) : bytes;
+    if (kind === BODY_KIND.unknown && head.indexOf(0) > -1) {
+        return BINARY_BODY_OMITTED;
+    }
     const cut = !complete || bytes.byteLength > MAX_BODY_SIZE;
     const text = decodeUtf8(head, kind === 'unknown', !cut);
     if (text === null) {
@@ -211,6 +230,9 @@ export function captureRequestBody(body, kind) {
         return marker;
     }
     if (typeof body === 'string') {
+        if (kind === BODY_KIND.unknown && body.indexOf('\u0000') > -1) {
+            return BINARY_BODY_OMITTED;
+        }
         return capBodyText(body);
     }
     if (isUrlSearchParams(body)) {

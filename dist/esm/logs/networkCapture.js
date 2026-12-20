@@ -1,6 +1,8 @@
 import { BINARY_BODY_OMITTED, BODY_NOT_CAPTURED, BODY_PENDING, MAX_BODY_SIZE, STREAMING_BODY_OMITTED, bytesToBodyText, capBodyText, captureRequestBody, classifyContentType, isBlob, isUrlSearchParams, markerForKind, readBlobHead, readStreamHead, stringifyJsonHead, toBytes, } from './body';
+import { addHeader, hasOwn, identityContentLength, normalizeHeaders, parseRawHeaders } from './networkHeaders';
 import { DEFAULT_NETWORK_LOG_BLACKLIST } from './redaction';
 import { runOutsideZone } from './zone';
+export { normalizeHeaders };
 export const MAX_NETWORK_ENTRIES = 30;
 const now = () => typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
 /**
@@ -143,17 +145,13 @@ export class NetworkCapture {
     completeFetch(record, response) {
         try {
             const headers = normalizeHeaders(response.headers);
-            this.update(record, (entry) => {
-                entry.duration = Math.round(now() - record.startedAt);
-                entry.success = true;
-                entry.response = {
-                    status: response.status,
-                    statusText: response.statusText || '',
-                    headers,
-                    responseText: BODY_PENDING,
-                };
+            this.commitResponse(record, {
+                duration: Math.round(now() - record.startedAt),
+                status: response.status,
+                statusText: response.statusText || '',
+                headers,
+                body: this.fetchResponseBody(response, headers),
             });
-            this.setResponseText(record, this.fetchResponseBody(response, headers));
         }
         catch (e) {
             // Ignore.
@@ -291,6 +289,9 @@ export class NetworkCapture {
         };
     }
     onXhrOpen(xhr, method, url) {
+        if (!this.active) {
+            return;
+        }
         this.xhrStates.set(xhr, {
             method: String(method || 'GET').toUpperCase(),
             url: this.resolveUrl(isUrl(url) ? url.href : url),
@@ -302,9 +303,12 @@ export class NetworkCapture {
         });
     }
     onXhrHeader(xhr, name, value) {
+        if (!this.active) {
+            return;
+        }
         const state = this.xhrStates.get(xhr);
         if (state && typeof name === 'string') {
-            addHeader(state.headers, name, String(value));
+            addHeader(state.headers, { name, value: String(value) });
         }
     }
     onXhrSend(xhr, body) {
@@ -367,10 +371,10 @@ export class NetworkCapture {
             else if (state.failure === 'timeout') {
                 errorText = xhr.timeout > 0 ? `Request timed out after ${xhr.timeout} ms` : 'Request timed out';
             }
-            this.update(record, (entry) => {
-                entry.duration = Math.round(finishedAt - record.startedAt);
-                entry.success = false;
-                entry.response = { errorText };
+            this.finishRecord(record, {
+                duration: Math.round(finishedAt - record.startedAt),
+                success: false,
+                response: { errorText },
             });
             return;
         }
@@ -382,16 +386,6 @@ export class NetworkCapture {
             rawHeaders = '';
         }
         const headers = parseRawHeaders(rawHeaders);
-        this.update(record, (entry) => {
-            entry.duration = Math.round((state.headersAt !== null ? state.headersAt : finishedAt) - record.startedAt);
-            entry.success = true;
-            entry.response = {
-                status: xhr.status,
-                statusText: xhr.statusText || '',
-                headers,
-                responseText: BODY_PENDING,
-            };
-        });
         let body;
         try {
             body = this.xhrResponseBody(xhr, headers);
@@ -399,7 +393,13 @@ export class NetworkCapture {
         catch (e) {
             body = BODY_NOT_CAPTURED;
         }
-        this.setResponseText(record, body);
+        this.commitResponse(record, {
+            duration: Math.round((state.headersAt !== null ? state.headersAt : finishedAt) - record.startedAt),
+            status: xhr.status,
+            statusText: xhr.statusText || '',
+            headers,
+            body,
+        });
     }
     /** The response is already in memory; only a bounded part of it is turned into text. */
     xhrResponseBody(xhr, headers) {
@@ -416,8 +416,8 @@ export class NetworkCapture {
             if (typeof text !== 'string') {
                 return text === null || text === undefined ? '' : stringifyJsonHead(text);
             }
-            if (kind === 'unknown' && text.indexOf('�') > -1) {
-                // The browser had to replace invalid UTF-8: not a text body.
+            if (kind === 'unknown' && (text.indexOf('\ufffd') > -1 || text.indexOf('\u0000') > -1)) {
+                // The browser had to replace invalid UTF-8 or the body contains NUL bytes: not a text body.
                 return BINARY_BODY_OMITTED;
             }
             return capBodyText(text);
@@ -477,11 +477,6 @@ export class NetworkCapture {
             });
             runOutsideZone(() => payload.then(setPayload, () => setPayload(BODY_NOT_CAPTURED)));
         }
-        this.records.push(record);
-        if (this.records.length > MAX_NETWORK_ENTRIES) {
-            this.records.splice(0, this.records.length - MAX_NETWORK_ENTRIES);
-        }
-        this.onChange();
         return record;
     }
     setResponseText(record, body) {
@@ -498,15 +493,46 @@ export class NetworkCapture {
     }
     fail(record, error) {
         try {
-            this.update(record, (entry) => {
-                entry.duration = Math.round(now() - record.startedAt);
-                entry.success = false;
-                entry.response = { errorText: describeError(error) };
+            this.finishRecord(record, {
+                duration: Math.round(now() - record.startedAt),
+                success: false,
+                response: { errorText: describeError(error) },
             });
         }
         catch (e) {
             // Ignore.
         }
+    }
+    commitResponse(record, info) {
+        this.finishRecord(record, {
+            duration: info.duration,
+            success: true,
+            response: {
+                status: info.status,
+                statusText: info.statusText,
+                headers: info.headers,
+                responseText: typeof info.body === 'string' ? info.body : BODY_PENDING,
+            },
+        });
+        if (typeof info.body !== 'string') {
+            this.setResponseText(record, info.body);
+        }
+    }
+    finishRecord(record, result) {
+        if (!this.active) {
+            return;
+        }
+        record.entry.duration = result.duration;
+        record.entry.success = result.success;
+        record.entry.response = result.response;
+        record.version++;
+        if (this.records.indexOf(record) < 0) {
+            this.records.push(record);
+            if (this.records.length > MAX_NETWORK_ENTRIES) {
+                this.records.splice(0, this.records.length - MAX_NETWORK_ENTRIES);
+            }
+        }
+        this.onChange();
     }
     update(record, mutate) {
         try {
@@ -562,72 +588,6 @@ function isRequest(value) {
 }
 function isUrl(value) {
     return typeof URL !== 'undefined' && value instanceof URL;
-}
-function hasOwn(object, key) {
-    return Object.prototype.hasOwnProperty.call(object, key);
-}
-function addHeader(headers, name, value) {
-    const key = name.trim().toLowerCase();
-    if (!key || key === '__proto__') {
-        return;
-    }
-    headers[key] = hasOwn(headers, key) ? `${headers[key]}, ${value}` : value;
-}
-/** Headers | [name, value][] | record -> { lowercased name: value }, repeated names joined with ", ". */
-export function normalizeHeaders(headers) {
-    const result = {};
-    if (!headers) {
-        return result;
-    }
-    try {
-        if (typeof Headers !== 'undefined' && headers instanceof Headers) {
-            headers.forEach((value, name) => addHeader(result, name, value));
-            return result;
-        }
-        if (Array.isArray(headers)) {
-            for (const pair of headers) {
-                if (pair && pair.length >= 2) {
-                    addHeader(result, String(pair[0]), String(pair[1]));
-                }
-            }
-            return result;
-        }
-        if (typeof headers === 'object') {
-            const record = headers;
-            for (const name of Object.keys(record)) {
-                const value = record[name];
-                if (value !== undefined && value !== null) {
-                    addHeader(result, name, String(value));
-                }
-            }
-        }
-    }
-    catch (e) {
-        // Ignore.
-    }
-    return result;
-}
-function parseRawHeaders(raw) {
-    const result = {};
-    if (typeof raw !== 'string') {
-        return result;
-    }
-    for (const line of raw.split(/\r?\n/)) {
-        const index = line.indexOf(':');
-        if (index > 0) {
-            addHeader(result, line.slice(0, index), line.slice(index + 1).trim());
-        }
-    }
-    return result;
-}
-/** content-length when it describes the decoded body (no content-encoding), else null. */
-function identityContentLength(headers) {
-    const encoding = (headers['content-encoding'] || '').trim().toLowerCase();
-    if (encoding && encoding !== 'identity') {
-        return null;
-    }
-    const length = parseInt(headers['content-length'] || '', 10);
-    return isFinite(length) && length >= 0 ? length : null;
 }
 function describeError(error) {
     try {

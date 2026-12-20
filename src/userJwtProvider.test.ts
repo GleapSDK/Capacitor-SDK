@@ -55,6 +55,20 @@ describe('setUserJwtProvider', () => {
 
     expect(plugin.addListener).toHaveBeenCalledTimes(1);
   });
+
+  it('retries addListener on the next call if a previous addListener rejected', async () => {
+    const { plugin, emit } = fakePlugin();
+    plugin.addListener.mockRejectedValueOnce(new Error('bridge not ready'));
+    const setUserJwtProvider = createUserJwtProviderSetter(plugin as any);
+
+    await expect(setUserJwtProvider(() => 'a.b.c')).rejects.toThrow('bridge not ready');
+    await setUserJwtProvider(() => 'd.e.f');
+
+    expect(plugin.addListener).toHaveBeenCalledTimes(2);
+    emit('userJwtExpired', { requestId: 'r3' });
+    await flush();
+    expect(plugin.userJwtProviderResult).toHaveBeenCalledWith({ requestId: 'r3', token: 'd.e.f' });
+  });
 });
 
 describe('identity methods on an older native build', () => {

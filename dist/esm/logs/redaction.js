@@ -1,9 +1,8 @@
+import { ALWAYS_MASKED_HEADERS, decodeParamName, redactUrlWithRules, stripUrlUserinfo } from './urlRedaction';
 /** URLs containing one of these are never logged, in addition to the configured blacklist. */
 export const DEFAULT_NETWORK_LOG_BLACKLIST = ['gleap.io', 'gleap.ai'];
 export const REDACTED_VALUE = '[REDACTED]';
 export const BODY_NOT_CAPTURED = '[body not captured]';
-/** Credential headers whose value is always masked (the header itself is kept). */
-const ALWAYS_MASKED_HEADERS = ['authorization', 'proxy-authorization', 'cookie', 'set-cookie'];
 /**
  * Builds the redaction rules from the props to ignore and the blacklist (remote config and local
  * setter calls combined by the caller). Entries are trimmed, lowercased and deduplicated.
@@ -46,7 +45,8 @@ export function isBlacklistedUrl(url, rules) {
     }
     const lowerUrl = url.toLowerCase();
     for (const entry of rules.blacklist) {
-        if (lowerUrl.indexOf(entry) > -1) {
+        const lowerEntry = typeof entry === 'string' ? entry.trim().toLowerCase() : '';
+        if (lowerEntry && lowerUrl.indexOf(lowerEntry) > -1) {
             return true;
         }
     }
@@ -66,7 +66,7 @@ export function redactHeaders(headers, rules) {
         if (rules.props.has(lowerName)) {
             continue;
         }
-        result[name] = ALWAYS_MASKED_HEADERS.indexOf(lowerName) > -1 ? REDACTED_VALUE : headers[name];
+        result[name] = ALWAYS_MASKED_HEADERS.has(lowerName) ? REDACTED_VALUE : headers[name];
     }
     return result;
 }
@@ -110,23 +110,12 @@ export function redactFormBody(body, rules) {
     const filtered = filterParams(body, rules);
     return filtered === null ? body : filtered;
 }
-/** Removes query parameters named like a prop. The URL is returned untouched when nothing matched. */
+/** Strips userinfo, removes query/fragment parameters named like a prop, and masks default sensitive URL params. */
 export function redactUrl(url, rules) {
-    if (typeof url !== 'string' || rules.props.size === 0) {
+    if (typeof url !== 'string') {
         return url;
     }
-    const hashIndex = url.indexOf('#');
-    const main = hashIndex > -1 ? url.slice(0, hashIndex) : url;
-    const hash = hashIndex > -1 ? url.slice(hashIndex) : '';
-    const queryIndex = main.indexOf('?');
-    if (queryIndex < 0) {
-        return url;
-    }
-    const filtered = filterParams(main.slice(queryIndex + 1), rules);
-    if (filtered === null) {
-        return url;
-    }
-    return main.slice(0, queryIndex) + (filtered ? `?${filtered}` : '') + hash;
+    return redactUrlWithRules(url, (name) => rules.props.size > 0 && paramNameMatches(name, rules));
 }
 /** Redacts one entry. Returns a new entry; the input is not modified. */
 export function redactNetworkLogEntry(entry, rules) {
@@ -177,9 +166,9 @@ export function redactNetworkLogEntryOrStrip(entry, rules) {
         return stripNetworkLogEntry(entry);
     }
 }
-/** Keeps method, URL (without query), timing and status; drops headers and bodies. */
+/** Keeps method, URL (without userinfo/query), timing and status; drops headers and bodies. */
 export function stripNetworkLogEntry(entry) {
-    const url = typeof entry.url === 'string' ? entry.url.split(/[?#]/)[0] : '';
+    const url = typeof entry.url === 'string' ? stripUrlUserinfo(entry.url.split(/[?#]/)[0]) : '';
     const stripped = {
         date: entry.date,
         type: entry.type,
@@ -236,7 +225,7 @@ function firstNonWhitespaceChar(text) {
 /**
  * Masks the values of matching keys in JSON text that does not parse: every prop as a whole plus the
  * last segment of each dotted prop, case-insensitive. A string cut off at the end is masked too;
- * object and array values are left alone (their inner keys are matched on their own).
+ * object and array values under an ignored key fail closed to BODY_NOT_CAPTURED so nested data cannot leak.
  */
 function maskJsonKeysInText(body, rules) {
     const keys = new Set(rules.props);
@@ -244,12 +233,16 @@ function maskJsonKeysInText(body, rules) {
         keys.add(path[path.length - 1]);
     }
     let result = body;
-    keys.forEach((key) => {
+    for (const key of keys) {
+        const escaped = escapeRegExp(key);
+        if (new RegExp(`"${escaped}"\\s*:\\s*[{\\[]`, 'i').test(result)) {
+            return BODY_NOT_CAPTURED;
+        }
         // A JSON string never contains a raw line break, so a string cut at the end stops before the
         // "\n… [truncated" marker instead of swallowing it.
-        const pattern = new RegExp(`"(${escapeRegExp(key)})"(\\s*:\\s*)("(?:[^"\\\\\\r\\n]|\\\\.)*"?|-?\\d[0-9.eE+-]*|true|false|null)`, 'gi');
+        const pattern = new RegExp(`"(${escaped})"(\\s*:\\s*)("(?:[^"\\\\\\r\\n]|\\\\.)*"?|-?\\d[0-9.eE+-]*|true|false|null)`, 'gi');
         result = result.replace(pattern, `"$1"$2"${REDACTED_VALUE}"`);
-    });
+    }
     return result === body ? body : result;
 }
 function escapeRegExp(text) {
@@ -336,14 +329,6 @@ function filterParams(params, rules) {
         kept.push(part);
     }
     return changed ? kept.join('&') : null;
-}
-function decodeParamName(rawName) {
-    try {
-        return decodeURIComponent(rawName.replace(/\+/g, ' '));
-    }
-    catch (e) {
-        return rawName;
-    }
 }
 /**
  * A param matches when its whole name equals a prop. Bracket names (user[password]) are treated like

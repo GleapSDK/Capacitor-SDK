@@ -39,7 +39,7 @@ export declare function redactJsonBody(body: string, rules: RedactionRules): str
  * original encoding; the body is returned untouched when nothing matched.
  */
 export declare function redactFormBody(body: string, rules: RedactionRules): string;
-/** Removes query parameters named like a prop. The URL is returned untouched when nothing matched. */
+/** Strips userinfo, removes query/fragment parameters named like a prop, and masks default sensitive URL params. */
 export declare function redactUrl(url: string, rules: RedactionRules): string;
 /** Redacts one entry. Returns a new entry; the input is not modified. */
 export declare function redactNetworkLogEntry(entry: GleapNetworkLogEntry, rules: RedactionRules): GleapNetworkLogEntry;
@@ -50,5 +50,5 @@ export declare function redactNetworkLogEntry(entry: GleapNetworkLogEntry, rules
 export declare function redactNetworkLogs(entries: readonly GleapNetworkLogEntry[], rules: RedactionRules): GleapNetworkLogEntry[];
 /** Like redactNetworkLogEntry, but never throws: falls back to an entry without any content. */
 export declare function redactNetworkLogEntryOrStrip(entry: GleapNetworkLogEntry, rules: RedactionRules): GleapNetworkLogEntry;
-/** Keeps method, URL (without query), timing and status; drops headers and bodies. */
+/** Keeps method, URL (without userinfo/query), timing and status; drops headers and bodies. */
 export declare function stripNetworkLogEntry(entry: GleapNetworkLogEntry): GleapNetworkLogEntry;

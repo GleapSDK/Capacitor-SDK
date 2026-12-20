@@ -1,4 +1,5 @@
 import { MAX_ERROR_LOG_LENGTH, MAX_LOG_LENGTH, formatConsoleArgs, formatError, formatValue, isError, truncateLog, } from './format';
+import { scrubSecrets } from './secretScrubber';
 export const MAX_CONSOLE_ENTRIES = 500;
 const PATCHED_METHODS = {
     log: 'INFO',
@@ -65,7 +66,7 @@ export class ConsoleCapture {
         this.entries.push({
             date: new Date().toISOString(),
             priority,
-            log: truncateLog(text, priority === 'ERROR' ? MAX_ERROR_LOG_LENGTH : MAX_LOG_LENGTH),
+            log: truncateLog(scrubSecrets(text), priority === 'ERROR' ? MAX_ERROR_LOG_LENGTH : MAX_LOG_LENGTH),
         });
         if (this.entries.length > MAX_CONSOLE_ENTRIES) {
             this.entries.splice(0, this.entries.length - MAX_CONSOLE_ENTRIES);

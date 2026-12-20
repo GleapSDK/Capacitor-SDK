@@ -1,8 +1,7 @@
 import type { GleapNetworkLogEntry } from '../definitions';
+import { normalizeHeaders } from './networkHeaders';
+export { normalizeHeaders };
 export declare const MAX_NETWORK_ENTRIES = 30;
-declare type HeaderMap = {
-    [name: string]: string;
-};
 export interface NetworkLogSnapshot {
     id: number;
     version: number;
@@ -52,6 +51,8 @@ export declare class NetworkCapture {
     private createRecord;
     private setResponseText;
     private fail;
+    private commitResponse;
+    private finishRecord;
     private update;
     private resolveUrl;
     /**
@@ -60,6 +61,3 @@ export declare class NetworkCapture {
      */
     private shouldCapture;
 }
-/** Headers | [name, value][] | record -> { lowercased name: value }, repeated names joined with ", ". */
-export declare function normalizeHeaders(headers: unknown): HeaderMap;
-export {};

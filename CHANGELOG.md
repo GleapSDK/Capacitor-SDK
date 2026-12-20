@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+- **iOS**: Dispatch SDK and UI calls onto the main queue, synchronize plugin state maps on the main queue with bounded caps/timeouts and cleanup in `deinit`, remove force-unwraps on `customData` and unused `CallType`, and handle `data:...;base64,` prefixes and whitespace in `addAttachment`.
+- **Android**: Remove unused `WAKE_LOCK` permission, guard null `getActivity()` via application context, fix `sla`/`value` unboxing NPEs, catch `GleapNotInitialisedException` and reject plugin calls instead of throwing, set `APPLICATIONTYPE.CAPACITOR` before `Gleap.initialize`, fix `startBot` error message, clean up pending maps and handler callbacks in `handleOnDestroy()`, and harden `addAttachment` (use `android.util.Base64`, fix multi-dot/case-insensitive/`jpg` extension checks, verify canonical path inside `cacheDir`, reject on failure).
+- **Web & WebView log capture**: Guard `getIdentity()` when the web SDK returns `null`/`undefined`, clear `setUserJwtProvider` listener promise on rejection so retries work, remove empty `if` blocks in `web.ts`, expand default masked network headers to 16 headers, strip URL userinfo, redact default sensitive query/fragment parameters, enforce case-insensitive blacklist matching, fail closed on truncated JSON object/array values under ignored keys, scrub secrets (Bearer tokens, JWTs, auth/cookie headers, `api_key`/`password`) from WebView console logs, detect NUL bytes and lone surrogates in body capture, short-circuit inactive XHR hooks, avoid pushing in-flight network records prematurely, await bounded log flush before report submission, and avoid permanently killing log channels on transient bridge errors.
+- **Repo hygiene**: Remove committed `.DS_Store`, `android/local.properties`, `android/.gradle/`, `android/.idea/`, and template Android example tests; update `.gitignore` and `android/.gitignore`.
+
 ## 19.12.1
 Fix (Android): switch `proguard-android.txt` to `proguard-android-optimize.txt` in `android/build.gradle` so apps on Capacitor 9 / Android Gradle Plugin 9 build cleanly (still compatible with Capacitor 7 and 8).
 

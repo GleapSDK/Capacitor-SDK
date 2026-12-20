@@ -15,6 +15,10 @@ var __rest = (this && this.__rest) || function (s, e) {
  * a guest), as on iOS and Android.
  */
 export function pluginIdentityOf(session) {
+    if (!session || typeof session !== 'object') {
+        const empty = {};
+        return Object.assign(Object.assign({}, empty), { userId: '' });
+    }
     const { gleapId: _gleapId, gleapHash: _gleapHash, grant: _grant, userId } = session, fields = __rest(session, ["gleapId", "gleapHash", "grant", "userId"]);
     return Object.assign(Object.assign({}, fields), { userId: typeof userId === 'string' ? userId : '' });
 }

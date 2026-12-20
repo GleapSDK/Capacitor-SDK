@@ -1,11 +1,14 @@
 import { Capacitor } from '@capacitor/core';
+import { isUnimplemented } from '../userJwtProvider';
 import { ConsoleCapture } from './consoleCapture';
 import { NetworkCapture } from './networkCapture';
 import { createRedactionRules, isBlacklistedUrl, redactNetworkLogEntryOrStrip } from './redaction';
 import { runOutsideZone } from './zone';
 /** Pushes are batched: at most one per channel every PUSH_DELAY_MS. */
 export const PUSH_DELAY_MS = 500;
-/** A channel stops pushing after this many failed pushes in a row (e.g. an outdated native plugin). */
+/** Maximum time a report-submission call waits for a log flush before continuing. */
+export const FLUSH_BEFORE_TIMEOUT_MS = 500;
+/** A channel stops auto-retrying after this many transient failures in a row (resumes on next log or flush). */
 const MAX_FAILED_PUSHES = 3;
 const GLOBAL_KEY = '__gleapWebViewLogCapture';
 /** Plugin calls that can lead to a report: the latest logs are pushed right before them. */
@@ -185,7 +188,7 @@ export class WebViewLogCapture {
         }
         return true;
     }
-    markDirty(channel) {
+    markDirty(channel, delayMs = PUSH_DELAY_MS) {
         channel.isDirty = true;
         if (channel.timer !== null || !this.canPush(channel)) {
             return;
@@ -194,7 +197,7 @@ export class WebViewLogCapture {
             channel.timer = runOutsideZone(() => setTimeout(() => {
                 channel.timer = null;
                 this.flushChannel(channel);
-            }, PUSH_DELAY_MS));
+            }, delayMs));
         }
         catch (e) {
             channel.timer = null;
@@ -230,20 +233,23 @@ export class WebViewLogCapture {
         try {
             return Promise.resolve(push).then(() => {
                 channel.failures = 0;
-            }, () => this.onPushFailed(channel));
+            }, (error) => this.onPushFailed(channel, error));
         }
         catch (e) {
-            this.onPushFailed(channel);
+            this.onPushFailed(channel, e);
             return Promise.resolve();
         }
     }
-    onPushFailed(channel) {
-        channel.failures++;
-        if (channel.failures >= MAX_FAILED_PUSHES) {
+    onPushFailed(channel, error) {
+        if (isUnimplemented(error)) {
             channel.isStopped = true;
             return;
         }
-        this.markDirty(channel);
+        channel.failures++;
+        channel.isDirty = true;
+        if (channel.failures < MAX_FAILED_PUSHES) {
+            this.markDirty(channel, PUSH_DELAY_MS * (1 << channel.failures));
+        }
     }
     /** Redacted copies of the buffered entries; unchanged entries reuse their previous copy. */
     buildNetworkLogs() {
@@ -292,6 +298,26 @@ export function installWebViewLogCapture(target) {
         return null;
     }
 }
+function awaitFlushBounded(capture) {
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = () => {
+            if (!settled) {
+                settled = true;
+                clearTimeout(timer);
+                resolve();
+            }
+        };
+        const timer = runOutsideZone(() => setTimeout(finish, FLUSH_BEFORE_TIMEOUT_MS));
+        try {
+            Promise.resolve(capture.flushNow()).then(finish, finish);
+        }
+        catch (e) {
+            // Never block the plugin call when flushing throws synchronously.
+            finish();
+        }
+    });
+}
 /**
  * Wraps the registered plugin so the calls that affect the WebView capture reach it before they go
  * to native. Every other call passes through unchanged.
@@ -325,7 +351,10 @@ export function wrapPluginWithLogCapture(plugin, capture) {
                     return before(() => capture.disableConsole());
                 default:
                     if (FLUSH_BEFORE_METHODS.indexOf(property) > -1) {
-                        return before(() => capture.flushNow());
+                        return async (...args) => {
+                            await awaitFlushBounded(capture);
+                            return method(...args);
+                        };
                     }
                     return value;
             }

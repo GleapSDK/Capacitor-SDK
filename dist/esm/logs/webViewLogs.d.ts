@@ -1,6 +1,8 @@
 import type { GleapConsoleLogEntry, GleapLogConfig, GleapNetworkLogEntry } from '../definitions';
 /** Pushes are batched: at most one per channel every PUSH_DELAY_MS. */
 export declare const PUSH_DELAY_MS = 500;
+/** Maximum time a report-submission call waits for a log flush before continuing. */
+export declare const FLUSH_BEFORE_TIMEOUT_MS = 500;
 export interface LogTarget {
     attachConsoleLogs(options: {
         logs: GleapConsoleLogEntry[];
