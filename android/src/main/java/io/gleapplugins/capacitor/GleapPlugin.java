@@ -183,6 +183,14 @@ public class GleapPlugin extends Plugin {
         return value != null ? value : defaultValue;
     }
 
+    private static void rejectGleapError(PluginCall call, Exception ex) {
+        if (ex instanceof GleapNotInitialisedException) {
+            call.reject("Gleap is not initialised", ex);
+        } else {
+            call.reject(ex.getMessage() != null ? ex.getMessage() : "Gleap call failed", ex);
+        }
+    }
+
     @PluginMethod
     public void initialize(PluginCall call) {
         // The Project ID: projectId, or the former name API_KEY (same value).
@@ -1413,8 +1421,8 @@ public class GleapPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("isOpened", implementation.isOpened());
             call.resolve(ret);
-        } catch (GleapNotInitialisedException ex) {
-            call.reject("Gleap is not initialised", ex);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
         }
     }
 
@@ -1428,8 +1436,8 @@ public class GleapPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("openedWidget", true);
             call.resolve(ret);
-        } catch (GleapNotInitialisedException ex) {
-            call.reject("Gleap is not initialised", ex);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
         }
     }
 
@@ -1443,8 +1451,8 @@ public class GleapPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("opened", true);
             call.resolve(ret);
-        } catch (GleapNotInitialisedException ex) {
-            call.reject("Gleap is not initialised", ex);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
         }
     }
 
@@ -1459,8 +1467,8 @@ public class GleapPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("opened", true);
             call.resolve(ret);
-        } catch (GleapNotInitialisedException ex) {
-            call.reject("Gleap is not initialised", ex);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
         }
     }
 
@@ -1475,8 +1483,8 @@ public class GleapPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("opened", true);
             call.resolve(ret);
-        } catch (GleapNotInitialisedException ex) {
-            call.reject("Gleap is not initialised", ex);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
         }
     }
 
@@ -1490,8 +1498,8 @@ public class GleapPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("openedNews", true);
             call.resolve(ret);
-        } catch (GleapNotInitialisedException ex) {
-            call.reject("Gleap is not initialised", ex);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
         }
     }
 
@@ -1506,8 +1514,8 @@ public class GleapPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("opened", true);
             call.resolve(ret);
-        } catch (GleapNotInitialisedException ex) {
-            call.reject("Gleap is not initialised", ex);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
         }
     }
 
@@ -1521,8 +1529,8 @@ public class GleapPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("opened", true);
             call.resolve(ret);
-        } catch (GleapNotInitialisedException ex) {
-            call.reject("Gleap is not initialised", ex);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
         }
     }
 
@@ -1538,8 +1546,8 @@ public class GleapPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("opened", true);
             call.resolve(ret);
-        } catch (GleapNotInitialisedException ex) {
-            call.reject("Gleap is not initialised", ex);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
         }
     }
 
@@ -1555,8 +1563,8 @@ public class GleapPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("opened", true);
             call.resolve(ret);
-        } catch (GleapNotInitialisedException ex) {
-            call.reject("Gleap is not initialised", ex);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
         }
     }
 
@@ -1572,8 +1580,8 @@ public class GleapPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("opened", true);
             call.resolve(ret);
-        } catch (GleapNotInitialisedException ex) {
-            call.reject("Gleap is not initialised", ex);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
         }
     }
 
@@ -1589,8 +1597,8 @@ public class GleapPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("opened", true);
             call.resolve(ret);
-        } catch (GleapNotInitialisedException ex) {
-            call.reject("Gleap is not initialised", ex);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
         }
     }
 
@@ -1605,8 +1613,8 @@ public class GleapPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("openedFeatureRequests", true);
             call.resolve(ret);
-        } catch (GleapNotInitialisedException ex) {
-            call.reject("Gleap is not initialised", ex);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
         }
     }
 
@@ -1620,8 +1628,8 @@ public class GleapPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("closedWidget", true);
             call.resolve(ret);
-        } catch (GleapNotInitialisedException ex) {
-            call.reject("Gleap is not initialised", ex);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
         }
     }
 
@@ -1642,8 +1650,8 @@ public class GleapPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("startedBot", true);
             call.resolve(ret);
-        } catch (GleapNotInitialisedException ex) {
-            call.reject("Gleap is not initialised", ex);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
         }
     }
 
@@ -1664,8 +1672,8 @@ public class GleapPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("startedFeedbackFlow", true);
             call.resolve(ret);
-        } catch (GleapNotInitialisedException ex) {
-            call.reject("Gleap is not initialised", ex);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
         }
     }
 
@@ -1680,8 +1688,8 @@ public class GleapPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("conversationStarted", true);
             call.resolve(ret);
-        } catch (GleapNotInitialisedException ex) {
-            call.reject("Gleap is not initialised", ex);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
         }
     }
 
@@ -1696,8 +1704,8 @@ public class GleapPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("conversationsOpened", true);
             call.resolve(ret);
-        } catch (GleapNotInitialisedException ex) {
-            call.reject("Gleap is not initialised", ex);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
         }
     }
 
@@ -1742,8 +1750,8 @@ public class GleapPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("classicFormStarted", true);
             call.resolve(ret);
-        } catch (GleapNotInitialisedException ex) {
-            call.reject("Gleap is not initialised", ex);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
         }
     }
 
