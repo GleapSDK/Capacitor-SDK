@@ -7,6 +7,7 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Base64;
+import android.util.Log;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -19,7 +20,6 @@ import io.gleap.APPLICATIONTYPE;
 import io.gleap.Gleap;
 import io.gleap.GleapLogFlushHandler;
 import io.gleap.GleapLogLevel;
-import io.gleap.GleapNotInitialisedException;
 import io.gleap.GleapSessionProperties;
 import io.gleap.GleapUserJwtProvider;
 import io.gleap.SurveyType;
@@ -62,6 +62,8 @@ import org.json.JSONObject;
     }
 )
 public class GleapPlugin extends Plugin {
+
+    private static final String TAG = "GleapPlugin";
 
     private Gleap implementation;
     private final Map<String, GleapAgentToolResultCallback> pendingAgentToolExecutions = new ConcurrentHashMap<>();
@@ -184,11 +186,7 @@ public class GleapPlugin extends Plugin {
     }
 
     private static void rejectGleapError(PluginCall call, Exception ex) {
-        if (ex instanceof GleapNotInitialisedException) {
-            call.reject("Gleap is not initialised", ex);
-        } else {
-            call.reject(ex.getMessage() != null ? ex.getMessage() : "Gleap call failed", ex);
-        }
+        call.reject(ex.getMessage() != null ? ex.getMessage() : "Gleap call failed", ex);
     }
 
     @PluginMethod
@@ -246,7 +244,7 @@ public class GleapPlugin extends Plugin {
                 }
             );
         } catch (Exception | LinkageError ex) {
-            System.out.println(ex);
+            Log.w(TAG, "The Gleap Android SDK in this app predates this call", ex);
         }
     }
 
@@ -645,31 +643,30 @@ public class GleapPlugin extends Plugin {
 
     @PluginMethod
     public void getIdentity(PluginCall call) {
-        // Build Json object and resolve success
-        JSObject ret = new JSObject();
-
+        // As on iOS and web: the user fields, and userId is "" for a guest.
+        JSObject identity = new JSObject();
         try {
             GleapSessionProperties userProps = implementation.getIdentity();
-
-            JSObject identityObj = new JSObject();
             if (userProps != null) {
-                identityObj.put("userId", userProps.getUserId());
-                identityObj.put("phone", userProps.getPhone());
-                identityObj.put("email", userProps.getEmail());
-                identityObj.put("name", userProps.getName());
-                identityObj.put("companyId", userProps.getCompanyId());
-                identityObj.put("companyName", userProps.getCompanyName());
-                identityObj.put("avatar", userProps.getAvatar());
-                identityObj.put("plan", userProps.getPlan());
-                identityObj.put("value", userProps.getValue());
-                identityObj.put("sla", userProps.getSla());
-                ret.put("identity", identityObj);
-            } else {
-                ret.put("identity", null);
+                identity.put("userId", userProps.getUserId());
+                identity.put("phone", userProps.getPhone());
+                identity.put("email", userProps.getEmail());
+                identity.put("name", userProps.getName());
+                identity.put("companyId", userProps.getCompanyId());
+                identity.put("companyName", userProps.getCompanyName());
+                identity.put("avatar", userProps.getAvatar());
+                identity.put("plan", userProps.getPlan());
+                identity.put("value", userProps.getValue());
+                identity.put("sla", userProps.getSla());
             }
         } catch (Exception ex) {
+            // No session yet: a guest.
         }
-
+        if (!(identity.opt("userId") instanceof String)) {
+            identity.put("userId", "");
+        }
+        JSObject ret = new JSObject();
+        ret.put("identity", identity);
         call.resolve(ret);
     }
 
@@ -1117,8 +1114,9 @@ public class GleapPlugin extends Plugin {
         }
 
         Context appContext = getAppContextSafe();
-        File cacheDir = appContext != null ? appContext.getCacheDir() : null;
-        if (cacheDir == null) {
+        // A folder of its own, so an attachment never overwrites one of the app's cache files.
+        File cacheDir = appContext != null ? new File(appContext.getCacheDir(), "gleap-attachments") : null;
+        if (cacheDir == null || (!cacheDir.isDirectory() && !cacheDir.mkdirs())) {
             call.reject("Cache directory is not available");
             return;
         }
@@ -1159,7 +1157,10 @@ public class GleapPlugin extends Plugin {
             }
 
             if (!checkAllowedEndings(fileNameConcated)) {
-                call.reject("Unsupported file extension");
+                // Not an error the app has to handle: the attachment is skipped, as before.
+                JSObject skipped = new JSObject();
+                skipped.put("attachmentAdded", false);
+                call.resolve(skipped);
                 return;
             }
 
@@ -1265,7 +1266,7 @@ public class GleapPlugin extends Plugin {
         try {
             implementation.setCaptureEnabled(enabled);
         } catch (Exception | LinkageError ex) {
-            System.out.println(ex);
+            Log.w(TAG, "The Gleap Android SDK in this app predates this call", ex);
         }
 
         JSObject ret = new JSObject();
@@ -1287,7 +1288,7 @@ public class GleapPlugin extends Plugin {
         try {
             implementation.setRemoteLogCollectionEnabled(enabled);
         } catch (Exception | LinkageError ex) {
-            System.out.println(ex);
+            Log.w(TAG, "The Gleap Android SDK in this app predates this call", ex);
         }
 
         JSObject ret = new JSObject();
@@ -1635,13 +1636,8 @@ public class GleapPlugin extends Plugin {
 
     @PluginMethod
     public void startBot(PluginCall call) {
-        if (!call.getData().has("botId")) {
-            call.reject("No botId provided");
-            return;
-        }
-
-        // Start bot
-        String botId = call.getString("botId");
+        // Optional, as on iOS and web.
+        String botId = call.getString("botId", "");
         boolean showBackButton = getBoolOrDefault(call, "showBackButton", true);
         try {
             implementation.startBot(botId, showBackButton);
@@ -1657,13 +1653,8 @@ public class GleapPlugin extends Plugin {
 
     @PluginMethod
     public void startFeedbackFlow(PluginCall call) {
-        if (!call.getData().has("feedbackFlow")) {
-            call.reject("No feedback flow provided");
-            return;
-        }
-
-        // Start feedback flow
-        String feedbackFlow = call.getString("feedbackFlow");
+        // Optional, as on iOS and web.
+        String feedbackFlow = call.getString("feedbackFlow", "bugreporting");
         boolean showBackButton = getBoolOrDefault(call, "showBackButton", true);
         try {
             implementation.startFeedbackFlow(feedbackFlow, showBackButton);
@@ -1735,14 +1726,9 @@ public class GleapPlugin extends Plugin {
 
     @PluginMethod
     public void startClassicForm(PluginCall call) {
-        if (!call.getData().has("formId")) {
-            call.reject("No formId provided");
-            return;
-        }
-
-        // Start feedback flow
+        // Optional, as on iOS.
         boolean showBackButton = getBoolOrDefault(call, "showBackButton", true);
-        String formId = call.getString("formId");
+        String formId = call.getString("formId", "bugreporting");
         try {
             implementation.startClassicForm(formId, showBackButton);
 

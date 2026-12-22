@@ -512,8 +512,19 @@ public class GleapPlugin: CAPPlugin, CAPBridgedPlugin, GleapDelegate {
 
     @objc func getIdentity(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
+            // The user fields only, as on Android and web: never the session's credentials (gleapId, gleapHash),
+            // and userId is "" for a guest.
+            var identity: [String: Any] = [:]
+            let session: [AnyHashable: Any] = Gleap.getIdentity()
+            for (key, value) in session {
+                guard let key = key as? String, key != "gleapId", key != "gleapHash", !(value is NSNull) else {
+                    continue
+                }
+                identity[key] = value
+            }
+            identity["userId"] = identity["userId"] as? String ?? ""
             call.resolve([
-                "identity": Gleap.getIdentity()
+                "identity": identity
             ])
         }
     }
