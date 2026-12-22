@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 
 import type { LogTarget } from './webViewLogs';
-import { FLUSH_BEFORE_TIMEOUT_MS, PUSH_DELAY_MS, WebViewLogCapture, wrapPluginWithLogCapture } from './webViewLogs';
+import { PUSH_DELAY_MS, WebViewLogCapture, wrapPluginWithLogCapture } from './webViewLogs';
 
 function createFakeWin() {
   const fakeConsole = {
@@ -44,21 +44,15 @@ afterEach(() => {
 });
 
 describe('WebViewLogCapture', () => {
-  it('awaits flushNow before report submission and bounds the wait by FLUSH_BEFORE_TIMEOUT_MS', async () => {
+  it('hands the buffered logs to native before a report call, without delaying the call', () => {
     jest.useFakeTimers();
     const win = createFakeWin();
     const target = createFakeTarget();
-    const events: string[] = [];
-
-    target.attachConsoleLogs.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          setTimeout(() => {
-            events.push('flushed');
-            resolve({ consoleLogsAttached: true });
-          }, 50);
-        }),
-    );
+    const calls: string[] = [];
+    target.attachConsoleLogs.mockImplementation(() => {
+      calls.push('attachConsoleLogs');
+      return new Promise(() => undefined);
+    });
 
     const capture = new WebViewLogCapture(win, target, 'ios');
     capture.start();
@@ -66,26 +60,15 @@ describe('WebViewLogCapture', () => {
 
     const plugin = {
       sendSilentCrashReport: jest.fn(async () => {
-        events.push('report');
+        calls.push('sendSilentCrashReport');
         return { sentSilentBugReport: true };
       }),
     };
     const wrapped = wrapPluginWithLogCapture(plugin, capture);
 
-    const callPromise = wrapped.sendSilentCrashReport();
-    expect(events).toEqual([]);
-    await jest.advanceTimersByTimeAsync(50);
-    await callPromise;
-    expect(events).toEqual(['flushed', 'report']);
-
-    // When flush hangs longer than the timeout, the report call still proceeds after FLUSH_BEFORE_TIMEOUT_MS.
-    events.length = 0;
-    target.attachConsoleLogs.mockImplementation(() => new Promise(() => undefined));
-    win.console.log('stalled flush');
-    const stalledCall = wrapped.sendSilentCrashReport();
-    await jest.advanceTimersByTimeAsync(FLUSH_BEFORE_TIMEOUT_MS);
-    await stalledCall;
-    expect(events).toEqual(['report']);
+    void wrapped.sendSilentCrashReport();
+    // Capacitor delivers calls to native in the order they were made: the logs arrive first.
+    expect(calls).toEqual(['attachConsoleLogs', 'sendSilentCrashReport']);
   });
 
   it('does not permanently kill a channel after 3 transient errors, but stops on UNIMPLEMENTED', async () => {

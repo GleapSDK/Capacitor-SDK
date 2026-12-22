@@ -1,27 +1,68 @@
 import { describe, expect, it } from '@jest/globals';
 
-import { scrubSecrets } from './secretScrubber';
+import { scrubLogText } from './secretScrubber';
 
-describe('scrubSecrets', () => {
-  it('redacts Bearer tokens and 3-part JWTs', () => {
-    const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
-    expect(scrubSecrets(`Token: Bearer super_secret_token_12345`)).toBe('Token: Bearer [REDACTED]');
-    expect(scrubSecrets(`User jwt=${jwt} logged in`)).toBe('User jwt=[REDACTED] logged in');
+// The logging contract all Gleap SDKs share: the same input gives the same output everywhere.
+describe('scrubLogText', () => {
+  it.each([
+    ['Cookie: sid=abc123; refresh=SECRET2', 'Cookie: [REDACTED]'],
+    ['Set-Cookie: sid=abc123; Path=/; HttpOnly\nnext line', 'Set-Cookie: [REDACTED]\nnext line'],
+    ['{"cookie":"sid=abc123","a":1}', '{"cookie":"[REDACTED]","a":1}'],
+    ['{"set-cookie":["sid=abc123; Path=/"],"a":1}', '{"set-cookie":[REDACTED],"a":1}'],
+    ['{"x-api-key":"abc123"}', '{"x-api-key":"[REDACTED]"}'],
+    ['{"password":"my secret pass"}', '{"password":"[REDACTED]"}'],
+    ['{"password":"pa\\"ss","a":1}', '{"password":"[REDACTED]","a":1}'],
+    ['{"password":"cut off he', '{"password":"[REDACTED]"'],
+    ['{\\"password\\":\\"hunter2\\",\\"a\\":1}', '{\\"password\\":\\"[REDACTED]\\",\\"a\\":1}'],
+    ["{password: 'hunter2', a: 1}", "{password: '[REDACTED]', a: 1}"],
+    ['db_password=hunter2 ok', 'db_password=[REDACTED] ok'],
+    ['newPassword: hunter2', 'newPassword: [REDACTED]'],
+    ['accessToken=abc.def', 'accessToken=[REDACTED]'],
+    ['clientSecret: abc', 'clientSecret: [REDACTED]'],
+    ['GET https://a.com/x?token=abc123&tab=1', 'GET https://a.com/x?token=[REDACTED]&tab=1'],
+    ['https://a.com/cb#access_token=abc&state=1', 'https://a.com/cb#access_token=[REDACTED]&state=1'],
+    ['postgres://user:pass@db/x', 'postgres://***@db/x'],
+    ['Authorization: Bearer abcdefgh1234', 'Authorization: [REDACTED]'],
+    [
+      "curl -H 'Authorization: Bearer abcdefgh1234' -H 'Accept: json'",
+      "curl -H 'Authorization: [REDACTED]' -H 'Accept: json'",
+    ],
+    ['{authorization: "Basic dXNlcjpwYXNz"}', '{authorization: "[REDACTED]"}'],
+    ['using bearer abcdefgh1234 now', 'using bearer [REDACTED] now'],
+    ['sent Basic dXNlcjpwYXNz', 'sent Basic [REDACTED]'],
+    ['jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.abc-DEF_1 end', 'jwt [REDACTED] end'],
+    ['-----BEGIN RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY----- after', '[REDACTED] after'],
+    ['Basic information is required', 'Basic information is required'],
+    ['Bearer authentication failed.', 'Bearer authentication failed.'],
+    ['password: undefined', 'password: undefined'],
+    ['{"hasPassword":true,"password":null}', '{"hasPassword":true,"password":null}'],
+    ['{"password":["must be 8 characters"]}', '{"password":["must be 8 characters"]}'],
+    ['secretary: Bob, token count: 5', 'secretary: Bob, token count: 5'],
+    [
+      'mail me@example.com, see https://a.com/p@2x.png?q=1#top',
+      'mail me@example.com, see https://a.com/p@2x.png?q=1#top',
+    ],
+    ['', ''],
+  ])('scrubs %j', (input, expected) => {
+    expect(scrubLogText(input)).toBe(expected);
+    expect(scrubLogText(expected)).toBe(expected);
   });
 
-  it('redacts Authorization and Cookie headers in plain and JSON text', () => {
-    expect(scrubSecrets('Authorization: Basic dXNlcjpwYXNz')).toBe('Authorization: [REDACTED]');
-    expect(scrubSecrets('Cookie: sid=abc123; theme=dark')).toBe('Cookie: [REDACTED]');
-    expect(scrubSecrets('Set-Cookie: session=xyz; HttpOnly')).toBe('Set-Cookie: [REDACTED]');
-    expect(scrubSecrets('{"Authorization": "Bearer secretToken12345", "ok": true}')).toBe(
-      '{"Authorization": "[REDACTED]", "ok": true}',
-    );
-  });
-
-  it('redacts api_key and password assignments without corrupting unrelated text', () => {
-    expect(scrubSecrets('GET /x?api_key=sk_live_9999&page=2')).toBe('GET /x?api_key=[REDACTED]&page=2');
-    expect(scrubSecrets('login failed password=hunter2 user=ada')).toBe('login failed password=[REDACTED] user=ada');
-    expect(scrubSecrets('{"password": "my-secret", "user": "ada"}')).toBe('{"password": "[REDACTED]", "user": "ada"}');
-    expect(scrubSecrets('Invalid password entered by user')).toBe('Invalid password entered by user');
+  it('stays linear on hostile input', () => {
+    const inputs = [
+      'A'.repeat(200000),
+      ('password' + ' '.repeat(50)).repeat(3000),
+      '-eyJabcd.'.repeat(20000),
+      '"password":"'.repeat(20000),
+      'basic abcdefgh '.repeat(10000),
+      'password="' + '\\'.repeat(200000),
+      '://'.repeat(60000),
+      '-----BEGIN PRIVATE KEY-----'.repeat(5000),
+    ];
+    for (const input of inputs) {
+      const started = Date.now();
+      scrubLogText(input);
+      expect(Date.now() - started).toBeLessThan(1000);
+    }
   });
 });

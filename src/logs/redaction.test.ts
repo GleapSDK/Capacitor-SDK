@@ -263,14 +263,14 @@ describe('form bodies and query parameters', () => {
     expect(redactUrl(untouched, rules)).toBe(untouched);
   });
 
-  it('strips URL userinfo without altering @ in path, query or fragment', () => {
+  it('masks URL userinfo without altering @ in path, query or fragment', () => {
     const rules = createRedactionRules([], []);
     expect(
       redactUrl('https://alice:hunter2@api.example.com:8443/users/bob@example.com?email=a@b.c#at@end', rules),
-    ).toBe('https://api.example.com:8443/users/bob@example.com?email=a@b.c#at@end');
-    expect(redactUrl('https://user@api.example.com/v1', rules)).toBe('https://api.example.com/v1');
+    ).toBe('https://***@api.example.com:8443/users/bob@example.com?email=a@b.c#at@end');
+    expect(redactUrl('https://user@api.example.com/v1', rules)).toBe('https://***@api.example.com/v1');
     expect(stripNetworkLogEntry(entry({ url: 'https://user:pass@api.example.com/v1?secret=1' })).url).toBe(
-      'https://api.example.com/v1',
+      'https://***@api.example.com/v1',
     );
   });
 
@@ -411,5 +411,40 @@ describe('stripNetworkLogEntry', () => {
     expect(
       stripNetworkLogEntry(entry({ success: false, response: { errorText: 'Request timed out' } })).response,
     ).toEqual({ errorText: 'Request timed out' });
+  });
+});
+
+// The logging contract all Gleap SDKs share for URLs.
+describe('URL contract', () => {
+  it.each([
+    ['https://user:pass@a.com/x', 'https://***@a.com/x'],
+    ['https://a.com/x?token=abc&tab=1', 'https://a.com/x?token=[REDACTED]&tab=1'],
+    ['https://a.com/x?TOKEN=abc&tab=1', 'https://a.com/x?TOKEN=[REDACTED]&tab=1'],
+    [
+      'https://a.com/x?user%5Bpassword%5D=abc&user[name]=x',
+      'https://a.com/x?user%5Bpassword%5D=[REDACTED]&user[name]=x',
+    ],
+    ['https://a.com/cb#access_token=abc&state=1', 'https://a.com/cb#access_token=[REDACTED]&state=1'],
+    ['https://a.com/#/route?token=abc&x=1', 'https://a.com/#/route?token=[REDACTED]&x=1'],
+    ['/api/me?api_key=abc', '/api/me?api_key=[REDACTED]'],
+    ['https://a.com/p@2x.png?q=x#section', 'https://a.com/p@2x.png?q=x#section'],
+    ['https://a.com/x?token=', 'https://a.com/x?token='],
+    ['https://a.com/x?mytoken=abc', 'https://a.com/x?mytoken=abc'],
+  ])('redacts %s', (input, expected) => {
+    expect(redactUrl(input, createRedactionRules([], []))).toBe(expected);
+  });
+
+  it('masks the last part of a bracketed name only', () => {
+    const rules = createRedactionRules([], []);
+    expect(redactUrl('https://a.com/x?auth[token]=abc&token[kind]=bearer', rules)).toBe(
+      'https://a.com/x?auth[token]=[REDACTED]&token[kind]=bearer',
+    );
+  });
+
+  it('removes a configured prop and masks a secret param in the same query', () => {
+    const rules = createRedactionRules(['custom'], []);
+    expect(redactUrl('https://a.com/x?custom=1&password=pw&keep=ok#sig=abc&section=top', rules)).toBe(
+      'https://a.com/x?password=[REDACTED]&keep=ok#sig=[REDACTED]&section=top',
+    );
   });
 });
