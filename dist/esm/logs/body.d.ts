@@ -46,7 +46,9 @@ export declare function readStreamHead(stream: ReadableStream<Uint8Array>): Prom
 /** Reads the head of a blob (never the whole blob) and turns it into the logged text. */
 export declare function readBlobHead(blob: Blob, kind: BodyKind): Promise<string>;
 export declare function isBlob(value: unknown): value is Blob;
-export declare function isFormData(value: unknown): boolean;
+export declare function isFormData(value: unknown): value is FormData;
+/** FormData as JSON, so its fields can be redacted like a JSON body: text fields as text, files described. */
+export declare function summarizeFormData(form: FormData): string;
 export declare function isUrlSearchParams(value: unknown): value is URLSearchParams;
 export declare function isReadableStream(value: unknown): boolean;
 export declare function isDocument(value: unknown): boolean;
@@ -54,7 +56,7 @@ export declare function isDocument(value: unknown): boolean;
 export declare function toBytes(value: unknown): Uint8Array | null;
 /**
  * The logged request payload for a fetch/XHR body. Strings and buffers are captured synchronously;
- * blobs are read asynchronously (head only). Form data, streams and documents are not captured.
+ * blobs are read asynchronously (head only); form data is summarised. Streams and documents are not read.
  */
 export declare function captureRequestBody(body: unknown, kind: BodyKind): string | Promise<string>;
 /**

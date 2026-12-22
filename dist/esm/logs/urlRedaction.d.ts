@@ -1,13 +1,23 @@
 /** Credential and auth headers whose value is always masked (the header itself is kept). */
 export declare const ALWAYS_MASKED_HEADERS: ReadonlySet<string>;
-/** Query and fragment parameter names whose values are always masked when not already removed by rules. */
-export declare const DEFAULT_SENSITIVE_URL_PARAMS: ReadonlySet<string>;
+declare const PARAM_ACTION: {
+    readonly keep: "keep";
+    readonly drop: "drop";
+    readonly mask: "mask";
+};
+export declare type ParamAction = (typeof PARAM_ACTION)[keyof typeof PARAM_ACTION];
 /** Decodes an urlencoded parameter name, falling back to the raw name on malformed percent-encoding. */
 export declare function decodeParamName(rawName: string): string;
-/** Strips userinfo (user:pass@) from the authority section of a URL without touching @ in path/query/fragment. */
-export declare function stripUrlUserinfo(url: string): string;
+/** Replaces the userinfo (user:pass@) of a URL with "***@"; an @ in path, query or fragment stays. */
+export declare function maskUrlUserinfo(url: string): string;
 /**
- * Strips URL userinfo, removes query/fragment parameters matching configured props, and masks
- * default sensitive query/fragment parameters. Returns the URL untouched when nothing matched.
+ * Applies an action to each parameter of an urlencoded list (query, fragment or form body). Kept and masked
+ * parameters keep their encoding, and an empty value stays empty. Returns null when nothing changed.
  */
-export declare function redactUrlWithRules(url: string, matchesProp: (name: string) => boolean): string;
+export declare function filterParamList(params: string, actionFor: (name: string) => ParamAction): string | null;
+/**
+ * Masks the userinfo, removes the query and fragment parameters that matchesProp names and masks the secret
+ * ones. Returns the URL untouched when nothing matched.
+ */
+export declare function redactUrlParams(url: string, matchesProp: (name: string) => boolean): string;
+export {};

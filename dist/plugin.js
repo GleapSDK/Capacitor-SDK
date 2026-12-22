@@ -497,35 +497,39 @@ var capacitorGleap = (function (exports, core, Gleap$1) {
         }
     }
 
+    // The console scrubber every Gleap SDK shares: portable regular expressions (no lookbehind) that run in
+    // linear time, so a hostile log line cannot stall the app.
     const REDACTED$1 = '[REDACTED]';
-    // 3-part JWT (header.payload.signature, where header and payload are base64url-encoded JSON starting with "eyJ").
-    const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*/g;
-    // Bearer tokens (OAuth / API tokens).
-    const BEARER_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
-    // Quoted JSON / JS object entries for Authorization / Cookie headers.
-    const DOUBLE_QUOTED_HEADER_PATTERN = /"((?:proxy-)?authorization|(?:set-)?cookie)"(\s*:\s*)"(?:[^"\\\r\n]|\\.)*"/gi;
-    const SINGLE_QUOTED_HEADER_PATTERN = /'((?:proxy-)?authorization|(?:set-)?cookie)'(\s*:\s*)'(?:[^'\\\r\n]|\\.)*'/gi;
-    // Unquoted header lines or inline key: value pairs for Authorization / Cookie.
-    const UNQUOTED_HEADER_PATTERN = /\b((?:proxy-)?authorization|(?:set-)?cookie)(\s*:\s*)(?:"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|[^\r\n,}]+)/gi;
-    // Quoted JSON / JS object entries for common inline credential keys.
-    const DOUBLE_QUOTED_SECRET_PATTERN = /"(api[-_]?key|pass(?:word|wd)|pwd|(?:access|refresh|id)[-_]?token|client[-_]?secret)"(\s*[:=]\s*)"(?:[^"\\\r\n]|\\.)*"/gi;
-    const SINGLE_QUOTED_SECRET_PATTERN = /'(api[-_]?key|pass(?:word|wd)|pwd|(?:access|refresh|id)[-_]?token|client[-_]?secret)'(\s*[:=]\s*)'(?:[^'\\\r\n]|\\.)*'/gi;
-    // Unquoted key=value or key: value credentials (e.g. api_key=..., password=...).
-    const UNQUOTED_SECRET_PATTERN = /\b(api[-_]?key|pass(?:word|wd)|pwd|(?:access|refresh|id)[-_]?token|client[-_]?secret)(\s*[:=]\s*)(?:"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|[^\s&;,}\r\n"']+)/gi;
-    /** Scrubs common credentials (JWTs, Bearer tokens, auth headers, api_key/password assignments) from console text. */
-    function scrubSecrets(text) {
-        if (!text) {
+    const SECRET_KEYS = 'api[_-]?key|api[_-]?token|access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|csrf[_-]?token|xsrf[_-]?token|security[_-]?token|client[_-]?secret|private[_-]?key|gleap-hash|gleap-grant|x-file-session|passwd|password|secret';
+    const URL_PARAMS = 'token|access_token|id_token|refresh_token|api_key|apikey|password|secret|jwt|x-amz-security-token|x-amz-signature|sig';
+    // "key": / key= / \"key\": and never a value that is only a literal (password: undefined is a useful hint).
+    const SEPARATOR = String.raw `(\\?["']?\s*[:=]\s*)(?!\\?["']?(?:undefined|null|true|false|nil|none|nan)\b)`;
+    const QUOTED = String.raw `"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|\\"[^"\\\r\n]*(?:\\")?`;
+    const PEM = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
+    const USERINFO = /(:\/\/)[^\s/?#@"'\\]+@/g;
+    const URL_PARAM = new RegExp(`([?&#](?:${URL_PARAMS})=)[^&#\\s"'<>\\\\]+`, 'gi');
+    const HEADER = new RegExp(`(authorization|cookie)${SEPARATOR}(${QUOTED}|\\[[^\\]\\r\\n]*\\]?|[^\\r\\n"'}\\]\\[\\\\]+)`, 'gi');
+    const KEY_VALUE = new RegExp(`(${SECRET_KEYS})${SEPARATOR}(${QUOTED}|[^\\s"'&,;}\\])\\[{\\\\]+)`, 'gi');
+    const JWT = /(^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*)?/g;
+    const SCHEME = /\b(Bearer|bearer|BEARER|Basic|basic|BASIC)(\s+)(?=[A-Za-z.+/~-]*(?:[0-9_=]|[a-z][A-Z]))[A-Za-z0-9._~+/=-]{8,}/g;
+    // quality-allow params: String.replace calls it with the match and its groups.
+    const mask = (_match, key, separator, value) => {
+        const quote = value.startsWith('\\"') ? '\\"' : /^["']/.test(value) ? value[0] : '';
+        return key + separator + quote + REDACTED$1 + quote;
+    };
+    /** Masks credentials (auth headers, cookies, secret keys, URL tokens, JWTs, private keys) in a console line. */
+    function scrubLogText(text) {
+        if (typeof text !== 'string' || text.length === 0) {
             return text;
         }
         return text
-            .replace(JWT_PATTERN, REDACTED$1)
-            .replace(BEARER_PATTERN, `$1${REDACTED$1}`)
-            .replace(DOUBLE_QUOTED_HEADER_PATTERN, `"$1"$2"${REDACTED$1}"`)
-            .replace(SINGLE_QUOTED_HEADER_PATTERN, `'$1'$2'${REDACTED$1}'`)
-            .replace(UNQUOTED_HEADER_PATTERN, `$1$2${REDACTED$1}`)
-            .replace(DOUBLE_QUOTED_SECRET_PATTERN, `"$1"$2"${REDACTED$1}"`)
-            .replace(SINGLE_QUOTED_SECRET_PATTERN, `'$1'$2'${REDACTED$1}'`)
-            .replace(UNQUOTED_SECRET_PATTERN, `$1$2${REDACTED$1}`);
+            .replace(PEM, REDACTED$1)
+            .replace(USERINFO, '$1***@')
+            .replace(URL_PARAM, `$1${REDACTED$1}`)
+            .replace(HEADER, mask)
+            .replace(KEY_VALUE, mask)
+            .replace(JWT, `$1${REDACTED$1}`)
+            .replace(SCHEME, `$1$2${REDACTED$1}`);
     }
 
     const MAX_CONSOLE_ENTRIES = 500;
@@ -594,7 +598,8 @@ var capacitorGleap = (function (exports, core, Gleap$1) {
             this.entries.push({
                 date: new Date().toISOString(),
                 priority,
-                log: truncateLog(scrubSecrets(text), priority === 'ERROR' ? MAX_ERROR_LOG_LENGTH : MAX_LOG_LENGTH),
+                // Scrubbed after the cut, so a secret split by the cut is still masked and a long line is scrubbed once.
+                log: scrubLogText(truncateLog(text, priority === 'ERROR' ? MAX_ERROR_LOG_LENGTH : MAX_LOG_LENGTH)),
             });
             if (this.entries.length > MAX_CONSOLE_ENTRIES) {
                 this.entries.splice(0, this.entries.length - MAX_CONSOLE_ENTRIES);
@@ -714,6 +719,78 @@ var capacitorGleap = (function (exports, core, Gleap$1) {
                 this.isRecording = false;
             }
         }
+    }
+
+    const FORBIDDEN_HEADER_KEYS = new Set(['__proto__']);
+    const IDENTITY_ENCODING = 'identity';
+    /** Own-property check safe on arbitrary objects. */
+    function hasOwn(object, key) {
+        return Object.prototype.hasOwnProperty.call(object, key);
+    }
+    /** Appends a lowercased header entry, joining repeated names with ", ". */
+    function addHeader(headers, entry) {
+        const key = entry.name.trim().toLowerCase();
+        if (!key || FORBIDDEN_HEADER_KEYS.has(key)) {
+            return;
+        }
+        headers[key] = hasOwn(headers, key) ? `${headers[key]}, ${entry.value}` : entry.value;
+    }
+    /** Headers | [name, value][] | record -> { lowercased name: value }, repeated names joined with ", ". */
+    function normalizeHeaders(headers) {
+        const result = {};
+        if (!headers) {
+            return result;
+        }
+        try {
+            if (typeof Headers !== 'undefined' && headers instanceof Headers) {
+                headers.forEach((value, name) => addHeader(result, { name, value }));
+                return result;
+            }
+            if (Array.isArray(headers)) {
+                for (const pair of headers) {
+                    if (pair && pair.length >= 2) {
+                        addHeader(result, { name: String(pair[0]), value: String(pair[1]) });
+                    }
+                }
+                return result;
+            }
+            if (typeof headers === 'object') {
+                const record = headers;
+                for (const name of Object.keys(record)) {
+                    const value = record[name];
+                    if (value !== undefined && value !== null) {
+                        addHeader(result, { name, value: String(value) });
+                    }
+                }
+            }
+        }
+        catch (e) {
+            // Ignore malformed header iterables.
+        }
+        return result;
+    }
+    /** Parses an XHR getAllResponseHeaders() block into a lowercased HeaderMap. */
+    function parseRawHeaders(raw) {
+        const result = {};
+        if (typeof raw !== 'string') {
+            return result;
+        }
+        for (const line of raw.split(/\r?\n/)) {
+            const index = line.indexOf(':');
+            if (index > 0) {
+                addHeader(result, { name: line.slice(0, index), value: line.slice(index + 1).trim() });
+            }
+        }
+        return result;
+    }
+    /** content-length when it describes the decoded body (no content-encoding), else null. */
+    function identityContentLength(headers) {
+        const encoding = (headers['content-encoding'] || '').trim().toLowerCase();
+        if (encoding && encoding !== IDENTITY_ENCODING) {
+            return null;
+        }
+        const length = parseInt(headers['content-length'] || '', 10);
+        return isFinite(length) && length >= 0 ? length : null;
     }
 
     /** Maximum captured size per body (request payload or response text). */
@@ -906,6 +983,19 @@ var capacitorGleap = (function (exports, core, Gleap$1) {
     function isFormData(value) {
         return typeof FormData !== 'undefined' && value instanceof FormData;
     }
+    /** FormData as JSON, so its fields can be redacted like a JSON body: text fields as text, files described. */
+    function summarizeFormData(form) {
+        const summary = {};
+        form.forEach((value, name) => {
+            const text = typeof value === 'string'
+                ? value
+                : `[file ${value.name || 'blob'}, ${value.size} bytes${value.type ? `, ${value.type}` : ''}]`;
+            const existing = hasOwn(summary, name) ? summary[name] : undefined;
+            const next = existing === undefined ? text : Array.isArray(existing) ? [...existing, text] : [existing, text];
+            Object.defineProperty(summary, name, { value: next, enumerable: true, writable: true, configurable: true });
+        });
+        return capBodyText(JSON.stringify(summary));
+    }
     function isUrlSearchParams(value) {
         return typeof URLSearchParams !== 'undefined' && value instanceof URLSearchParams;
     }
@@ -930,7 +1020,7 @@ var capacitorGleap = (function (exports, core, Gleap$1) {
     }
     /**
      * The logged request payload for a fetch/XHR body. Strings and buffers are captured synchronously;
-     * blobs are read asynchronously (head only). Form data, streams and documents are not captured.
+     * blobs are read asynchronously (head only); form data is summarised. Streams and documents are not read.
      */
     function captureRequestBody(body, kind) {
         if (body === undefined || body === null) {
@@ -938,6 +1028,10 @@ var capacitorGleap = (function (exports, core, Gleap$1) {
         }
         if (isReadableStream(body)) {
             return STREAMING_BODY_OMITTED;
+        }
+        // Sent as multipart/form-data, which reads as binary: the fields are logged before that check.
+        if (isFormData(body)) {
+            return summarizeFormData(body);
         }
         const marker = markerForKind(kind);
         if (marker) {
@@ -952,7 +1046,7 @@ var capacitorGleap = (function (exports, core, Gleap$1) {
         if (isUrlSearchParams(body)) {
             return capBodyText(body.toString());
         }
-        if (isFormData(body) || isDocument(body)) {
+        if (isDocument(body)) {
             return BODY_NOT_CAPTURED$1;
         }
         if (isBlob(body)) {
@@ -1037,78 +1131,6 @@ var capacitorGleap = (function (exports, core, Gleap$1) {
         return sliceHead(text, MAX_BODY_SIZE) + truncationMarker(null);
     }
 
-    const FORBIDDEN_HEADER_KEYS = new Set(['__proto__']);
-    const IDENTITY_ENCODING = 'identity';
-    /** Own-property check safe on arbitrary objects. */
-    function hasOwn(object, key) {
-        return Object.prototype.hasOwnProperty.call(object, key);
-    }
-    /** Appends a lowercased header entry, joining repeated names with ", ". */
-    function addHeader(headers, entry) {
-        const key = entry.name.trim().toLowerCase();
-        if (!key || FORBIDDEN_HEADER_KEYS.has(key)) {
-            return;
-        }
-        headers[key] = hasOwn(headers, key) ? `${headers[key]}, ${entry.value}` : entry.value;
-    }
-    /** Headers | [name, value][] | record -> { lowercased name: value }, repeated names joined with ", ". */
-    function normalizeHeaders(headers) {
-        const result = {};
-        if (!headers) {
-            return result;
-        }
-        try {
-            if (typeof Headers !== 'undefined' && headers instanceof Headers) {
-                headers.forEach((value, name) => addHeader(result, { name, value }));
-                return result;
-            }
-            if (Array.isArray(headers)) {
-                for (const pair of headers) {
-                    if (pair && pair.length >= 2) {
-                        addHeader(result, { name: String(pair[0]), value: String(pair[1]) });
-                    }
-                }
-                return result;
-            }
-            if (typeof headers === 'object') {
-                const record = headers;
-                for (const name of Object.keys(record)) {
-                    const value = record[name];
-                    if (value !== undefined && value !== null) {
-                        addHeader(result, { name, value: String(value) });
-                    }
-                }
-            }
-        }
-        catch (e) {
-            // Ignore malformed header iterables.
-        }
-        return result;
-    }
-    /** Parses an XHR getAllResponseHeaders() block into a lowercased HeaderMap. */
-    function parseRawHeaders(raw) {
-        const result = {};
-        if (typeof raw !== 'string') {
-            return result;
-        }
-        for (const line of raw.split(/\r?\n/)) {
-            const index = line.indexOf(':');
-            if (index > 0) {
-                addHeader(result, { name: line.slice(0, index), value: line.slice(index + 1).trim() });
-            }
-        }
-        return result;
-    }
-    /** content-length when it describes the decoded body (no content-encoding), else null. */
-    function identityContentLength(headers) {
-        const encoding = (headers['content-encoding'] || '').trim().toLowerCase();
-        if (encoding && encoding !== IDENTITY_ENCODING) {
-            return null;
-        }
-        const length = parseInt(headers['content-length'] || '', 10);
-        return isFinite(length) && length >= 0 ? length : null;
-    }
-
     const REDACTED = '[REDACTED]';
     /** Credential and auth headers whose value is always masked (the header itself is kept). */
     const ALWAYS_MASKED_HEADERS = new Set([
@@ -1129,177 +1151,112 @@ var capacitorGleap = (function (exports, core, Gleap$1) {
         'gleap-grant',
         'x-file-session',
     ]);
-    /** Query and fragment parameter names whose values are always masked when not already removed by rules. */
-    const DEFAULT_SENSITIVE_URL_PARAMS = new Set([
+    /** Query and fragment parameters whose value is always masked (the same list in every Gleap SDK). */
+    const SECRET_URL_PARAMS = new Set([
         'token',
         'access_token',
-        'accesstoken',
         'id_token',
-        'idtoken',
         'refresh_token',
-        'refreshtoken',
-        'auth_token',
-        'authtoken',
-        'auth',
-        'authorization',
         'api_key',
         'apikey',
-        'x-api-key',
-        'api-key',
-        'api_token',
-        'apitoken',
-        'client_secret',
-        'clientsecret',
-        'secret',
         'password',
-        'passwd',
-        'pwd',
-        'pass',
-        'session',
-        'session_id',
-        'sessionid',
-        'sid',
+        'secret',
         'jwt',
-        'bearer',
-        'signature',
-        'sig',
-        'x-amz-signature',
         'x-amz-security-token',
-        'x-amz-credential',
-        'x-goog-signature',
-        'x-goog-credential',
-        'gleap_hash',
-        'gleaphash',
-        'gleap_grant',
-        'gleapgrant',
-        'gleapfile',
-        'user_hash',
-        'userhash',
-        'private_key',
-        'access_key',
-        'secret_key',
-        'csrf_token',
-        'xsrf_token',
+        'x-amz-signature',
+        'sig',
     ]);
-    const SCHEME_AUTHORITY_PREFIX = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
+    const PARAM_ACTION = { keep: 'keep', drop: 'drop', mask: 'mask' };
+    const AUTHORITY = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/?#]*)/;
     /** Decodes an urlencoded parameter name, falling back to the raw name on malformed percent-encoding. */
     function decodeParamName(rawName) {
         try {
             return decodeURIComponent(rawName.replace(/\+/g, ' '));
         }
         catch (e) {
-            // Malformed percent-encoding: keep raw parameter name for matching.
+            // Malformed percent-encoding: match the raw name.
             return rawName;
         }
     }
-    /** Strips userinfo (user:pass@) from the authority section of a URL without touching @ in path/query/fragment. */
-    function stripUrlUserinfo(url) {
-        const match = SCHEME_AUTHORITY_PREFIX.exec(url);
+    /** Replaces the userinfo (user:pass@) of a URL with "***@"; an @ in path, query or fragment stays. */
+    function maskUrlUserinfo(url) {
+        const match = AUTHORITY.exec(url);
         if (!match) {
             return url;
         }
-        const authorityStart = match[0].length;
-        const delimMatch = /[/?#]/.exec(url.slice(authorityStart));
-        const authorityEnd = delimMatch ? authorityStart + delimMatch.index : url.length;
-        const authority = url.slice(authorityStart, authorityEnd);
-        const atIndex = authority.lastIndexOf('@');
-        if (atIndex < 0) {
+        const at = match[2].lastIndexOf('@');
+        if (at < 0) {
             return url;
         }
-        return url.slice(0, authorityStart) + authority.slice(atIndex + 1) + url.slice(authorityEnd);
+        return `${match[1]}***@${match[2].slice(at + 1)}${url.slice(match[0].length)}`;
     }
-    function isDefaultSensitiveParam(name) {
+    /** Whether a parameter's value is always masked: its name, or the last part of a bracketed name. */
+    function isSecretUrlParam(name) {
         const lower = name.toLowerCase();
-        if (DEFAULT_SENSITIVE_URL_PARAMS.has(lower)) {
-            return true;
-        }
-        if (lower.indexOf('[') < 0) {
-            return false;
-        }
-        const segments = lower
-            .replace(/\]/g, '')
-            .split('[')
-            .filter((segment) => segment.length > 0);
-        for (const segment of segments) {
-            if (DEFAULT_SENSITIVE_URL_PARAMS.has(segment)) {
-                return true;
-            }
-        }
-        return false;
+        const open = lower.lastIndexOf('[');
+        const last = open > -1 ? lower.slice(open + 1).replace(/\]+$/, '') : lower;
+        return SECRET_URL_PARAMS.has(last);
     }
-    function redactParamList(params, matchesProp) {
-        const parts = params.split('&');
+    /**
+     * Applies an action to each parameter of an urlencoded list (query, fragment or form body). Kept and masked
+     * parameters keep their encoding, and an empty value stays empty. Returns null when nothing changed.
+     */
+    function filterParamList(params, actionFor) {
         const kept = [];
         let changed = false;
-        for (const part of parts) {
+        for (const part of params.split('&')) {
             const equalsIndex = part.indexOf('=');
             const rawName = equalsIndex > -1 ? part.slice(0, equalsIndex) : part;
-            if (!rawName) {
-                kept.push(part);
-                continue;
-            }
-            const decoded = decodeParamName(rawName);
-            if (matchesProp(decoded)) {
+            const action = rawName ? actionFor(decodeParamName(rawName)) : PARAM_ACTION.keep;
+            if (action === PARAM_ACTION.drop) {
                 changed = true;
-                continue;
             }
-            if (equalsIndex > -1 && isDefaultSensitiveParam(decoded)) {
+            else if (action === PARAM_ACTION.mask && equalsIndex > -1 && equalsIndex < part.length - 1) {
                 kept.push(`${rawName}=${REDACTED}`);
                 changed = true;
-                continue;
             }
-            kept.push(part);
+            else {
+                kept.push(part);
+            }
         }
         return changed ? kept.join('&') : null;
     }
-    function redactFragment(hash, matchesProp) {
-        if (!hash || hash.length <= 1) {
-            return null;
-        }
+    function filterFragment(hash, actionFor) {
         const body = hash.slice(1);
+        // A hash route keeps its parameters after "?" (#/route?token=...); an OAuth callback has them directly.
         const queryIndex = body.indexOf('?');
-        if (queryIndex > -1) {
-            const filtered = redactParamList(body.slice(queryIndex + 1), matchesProp);
-            if (filtered === null) {
-                return null;
-            }
-            return '#' + body.slice(0, queryIndex) + (filtered ? `?${filtered}` : '');
-        }
-        if (body.indexOf('=') < 0) {
+        if (queryIndex < 0 && body.indexOf('=') < 0) {
             return null;
         }
-        const filtered = redactParamList(body, matchesProp);
-        if (filtered === null) {
-            return null;
+        if (queryIndex < 0) {
+            const filtered = filterParamList(body, actionFor);
+            return filtered === null ? null : filtered ? `#${filtered}` : '';
         }
-        return filtered ? `#${filtered}` : '';
+        const filtered = filterParamList(body.slice(queryIndex + 1), actionFor);
+        return filtered === null ? null : `#${body.slice(0, queryIndex)}${filtered ? `?${filtered}` : ''}`;
     }
     /**
-     * Strips URL userinfo, removes query/fragment parameters matching configured props, and masks
-     * default sensitive query/fragment parameters. Returns the URL untouched when nothing matched.
+     * Masks the userinfo, removes the query and fragment parameters that matchesProp names and masks the secret
+     * ones. Returns the URL untouched when nothing matched.
      */
-    function redactUrlWithRules(url, matchesProp) {
-        const sanitized = stripUrlUserinfo(url);
-        const hashIndex = sanitized.indexOf('#');
-        const main = hashIndex > -1 ? sanitized.slice(0, hashIndex) : sanitized;
-        const hash = hashIndex > -1 ? sanitized.slice(hashIndex) : '';
-        let nextMain = main;
-        let changed = sanitized !== url;
+    function redactUrlParams(url, matchesProp) {
+        const actionFor = (name) => matchesProp(name) ? PARAM_ACTION.drop : isSecretUrlParam(name) ? PARAM_ACTION.mask : PARAM_ACTION.keep;
+        const masked = maskUrlUserinfo(url);
+        const hashIndex = masked.indexOf('#');
+        let main = hashIndex > -1 ? masked.slice(0, hashIndex) : masked;
+        let hash = hashIndex > -1 ? masked.slice(hashIndex) : '';
         const queryIndex = main.indexOf('?');
         if (queryIndex > -1) {
-            const filteredQuery = redactParamList(main.slice(queryIndex + 1), matchesProp);
-            if (filteredQuery !== null) {
-                nextMain = main.slice(0, queryIndex) + (filteredQuery ? `?${filteredQuery}` : '');
-                changed = true;
+            const query = filterParamList(main.slice(queryIndex + 1), actionFor);
+            if (query !== null) {
+                main = main.slice(0, queryIndex) + (query ? `?${query}` : '');
             }
         }
-        let nextHash = hash;
-        const filteredHash = redactFragment(hash, matchesProp);
-        if (filteredHash !== null) {
-            nextHash = filteredHash;
-            changed = true;
+        const fragment = hash ? filterFragment(hash, actionFor) : null;
+        if (fragment !== null) {
+            hash = fragment;
         }
-        return changed ? nextMain + nextHash : url;
+        return main + hash;
     }
 
     /** URLs containing one of these are never logged, in addition to the configured blacklist. */
@@ -1410,15 +1367,15 @@ var capacitorGleap = (function (exports, core, Gleap$1) {
         if (!body || rules.props.size === 0) {
             return body;
         }
-        const filtered = filterParams(body, rules);
+        const filtered = filterParamList(body, (name) => (paramNameMatches(name, rules) ? 'drop' : 'keep'));
         return filtered === null ? body : filtered;
     }
-    /** Strips userinfo, removes query/fragment parameters named like a prop, and masks default sensitive URL params. */
+    /** Masks the userinfo and secret parameters, and removes query and fragment parameters named like a prop. */
     function redactUrl(url, rules) {
         if (typeof url !== 'string') {
             return url;
         }
-        return redactUrlWithRules(url, (name) => rules.props.size > 0 && paramNameMatches(name, rules));
+        return redactUrlParams(url, (name) => paramNameMatches(name, rules));
     }
     /** Redacts one entry. Returns a new entry; the input is not modified. */
     function redactNetworkLogEntry(entry, rules) {
@@ -1455,9 +1412,9 @@ var capacitorGleap = (function (exports, core, Gleap$1) {
             return stripNetworkLogEntry(entry);
         }
     }
-    /** Keeps method, URL (without userinfo/query), timing and status; drops headers and bodies. */
+    /** Keeps method, URL (userinfo masked, without query), timing and status; drops headers and bodies. */
     function stripNetworkLogEntry(entry) {
-        const url = typeof entry.url === 'string' ? stripUrlUserinfo(entry.url.split(/[?#]/)[0]) : '';
+        const url = typeof entry.url === 'string' ? maskUrlUserinfo(entry.url.split(/[?#]/)[0]) : '';
         const stripped = {
             date: entry.date,
             type: entry.type,
@@ -1599,25 +1556,6 @@ var capacitorGleap = (function (exports, core, Gleap$1) {
             }
         }
         return changed;
-    }
-    /**
-     * Filters an urlencoded parameter list (query string or form body). Returns null when nothing was
-     * removed, so callers can keep the original string.
-     */
-    function filterParams(params, rules) {
-        const parts = params.split('&');
-        const kept = [];
-        let changed = false;
-        for (const part of parts) {
-            const equalsIndex = part.indexOf('=');
-            const rawName = equalsIndex > -1 ? part.slice(0, equalsIndex) : part;
-            if (rawName && paramNameMatches(decodeParamName(rawName), rules)) {
-                changed = true;
-                continue;
-            }
-            kept.push(part);
-        }
-        return changed ? kept.join('&') : null;
     }
     /**
      * A param matches when its whole name equals a prop. Bracket names (user[password]) are treated like
@@ -1817,13 +1755,17 @@ var capacitorGleap = (function (exports, core, Gleap$1) {
         completeFetch(record, response) {
             try {
                 const headers = normalizeHeaders(response.headers);
-                this.commitResponse(record, {
-                    duration: Math.round(now() - record.startedAt),
-                    status: response.status,
-                    statusText: response.statusText || '',
-                    headers,
-                    body: this.fetchResponseBody(response, headers),
+                this.update(record, (entry) => {
+                    entry.duration = Math.round(now() - record.startedAt);
+                    entry.success = true;
+                    entry.response = {
+                        status: response.status,
+                        statusText: response.statusText || '',
+                        headers,
+                        responseText: BODY_PENDING,
+                    };
                 });
+                this.setResponseText(record, this.fetchResponseBody(response, headers));
             }
             catch (e) {
                 // Ignore.
@@ -2043,10 +1985,10 @@ var capacitorGleap = (function (exports, core, Gleap$1) {
                 else if (state.failure === 'timeout') {
                     errorText = xhr.timeout > 0 ? `Request timed out after ${xhr.timeout} ms` : 'Request timed out';
                 }
-                this.finishRecord(record, {
-                    duration: Math.round(finishedAt - record.startedAt),
-                    success: false,
-                    response: { errorText },
+                this.update(record, (entry) => {
+                    entry.duration = Math.round(finishedAt - record.startedAt);
+                    entry.success = false;
+                    entry.response = { errorText };
                 });
                 return;
             }
@@ -2058,6 +2000,16 @@ var capacitorGleap = (function (exports, core, Gleap$1) {
                 rawHeaders = '';
             }
             const headers = parseRawHeaders(rawHeaders);
+            this.update(record, (entry) => {
+                entry.duration = Math.round((state.headersAt !== null ? state.headersAt : finishedAt) - record.startedAt);
+                entry.success = true;
+                entry.response = {
+                    status: xhr.status,
+                    statusText: xhr.statusText || '',
+                    headers,
+                    responseText: BODY_PENDING,
+                };
+            });
             let body;
             try {
                 body = this.xhrResponseBody(xhr, headers);
@@ -2065,13 +2017,7 @@ var capacitorGleap = (function (exports, core, Gleap$1) {
             catch (e) {
                 body = BODY_NOT_CAPTURED$1;
             }
-            this.commitResponse(record, {
-                duration: Math.round((state.headersAt !== null ? state.headersAt : finishedAt) - record.startedAt),
-                status: xhr.status,
-                statusText: xhr.statusText || '',
-                headers,
-                body,
-            });
+            this.setResponseText(record, body);
         }
         /** The response is already in memory; only a bounded part of it is turned into text. */
         xhrResponseBody(xhr, headers) {
@@ -2089,7 +2035,7 @@ var capacitorGleap = (function (exports, core, Gleap$1) {
                     return text === null || text === undefined ? '' : stringifyJsonHead(text);
                 }
                 if (kind === 'unknown' && (text.indexOf('\ufffd') > -1 || text.indexOf('\u0000') > -1)) {
-                    // The browser had to replace invalid UTF-8 or the body contains NUL bytes: not a text body.
+                    // The browser had to replace invalid UTF-8, or the body holds NUL bytes: not a text body.
                     return BINARY_BODY_OMITTED;
                 }
                 return capBodyText(text);
@@ -2149,6 +2095,11 @@ var capacitorGleap = (function (exports, core, Gleap$1) {
                 });
                 runOutsideZone(() => payload.then(setPayload, () => setPayload(BODY_NOT_CAPTURED$1)));
             }
+            this.records.push(record);
+            if (this.records.length > MAX_NETWORK_ENTRIES) {
+                this.records.splice(0, this.records.length - MAX_NETWORK_ENTRIES);
+            }
+            this.onChange();
             return record;
         }
         setResponseText(record, body) {
@@ -2165,46 +2116,15 @@ var capacitorGleap = (function (exports, core, Gleap$1) {
         }
         fail(record, error) {
             try {
-                this.finishRecord(record, {
-                    duration: Math.round(now() - record.startedAt),
-                    success: false,
-                    response: { errorText: describeError(error) },
+                this.update(record, (entry) => {
+                    entry.duration = Math.round(now() - record.startedAt);
+                    entry.success = false;
+                    entry.response = { errorText: describeError(error) };
                 });
             }
             catch (e) {
                 // Ignore.
             }
-        }
-        commitResponse(record, info) {
-            this.finishRecord(record, {
-                duration: info.duration,
-                success: true,
-                response: {
-                    status: info.status,
-                    statusText: info.statusText,
-                    headers: info.headers,
-                    responseText: typeof info.body === 'string' ? info.body : BODY_PENDING,
-                },
-            });
-            if (typeof info.body !== 'string') {
-                this.setResponseText(record, info.body);
-            }
-        }
-        finishRecord(record, result) {
-            if (!this.active) {
-                return;
-            }
-            record.entry.duration = result.duration;
-            record.entry.success = result.success;
-            record.entry.response = result.response;
-            record.version++;
-            if (this.records.indexOf(record) < 0) {
-                this.records.push(record);
-                if (this.records.length > MAX_NETWORK_ENTRIES) {
-                    this.records.splice(0, this.records.length - MAX_NETWORK_ENTRIES);
-                }
-            }
-            this.onChange();
         }
         update(record, mutate) {
             try {
@@ -2286,8 +2206,6 @@ var capacitorGleap = (function (exports, core, Gleap$1) {
 
     /** Pushes are batched: at most one per channel every PUSH_DELAY_MS. */
     const PUSH_DELAY_MS = 500;
-    /** Maximum time a report-submission call waits for a log flush before continuing. */
-    const FLUSH_BEFORE_TIMEOUT_MS = 500;
     /** A channel stops auto-retrying after this many transient failures in a row (resumes on next log or flush). */
     const MAX_FAILED_PUSHES = 3;
     const GLOBAL_KEY = '__gleapWebViewLogCapture';
@@ -2578,26 +2496,6 @@ var capacitorGleap = (function (exports, core, Gleap$1) {
             return null;
         }
     }
-    function awaitFlushBounded(capture) {
-        return new Promise((resolve) => {
-            let settled = false;
-            const finish = () => {
-                if (!settled) {
-                    settled = true;
-                    clearTimeout(timer);
-                    resolve();
-                }
-            };
-            const timer = runOutsideZone(() => setTimeout(finish, FLUSH_BEFORE_TIMEOUT_MS));
-            try {
-                Promise.resolve(capture.flushNow()).then(finish, finish);
-            }
-            catch (e) {
-                // Never block the plugin call when flushing throws synchronously.
-                finish();
-            }
-        });
-    }
     /**
      * Wraps the registered plugin so the calls that affect the WebView capture reach it before they go
      * to native. Every other call passes through unchanged.
@@ -2631,10 +2529,8 @@ var capacitorGleap = (function (exports, core, Gleap$1) {
                         return before(() => capture.disableConsole());
                     default:
                         if (FLUSH_BEFORE_METHODS.indexOf(property) > -1) {
-                            return async (...args) => {
-                                await awaitFlushBounded(capture);
-                                return method(...args);
-                            };
+                            // The pushes start before the call does, and Capacitor delivers calls in order: no need to wait.
+                            return before(() => capture.flushNow());
                         }
                         return value;
                 }

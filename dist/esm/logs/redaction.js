@@ -1,4 +1,4 @@
-import { ALWAYS_MASKED_HEADERS, decodeParamName, redactUrlWithRules, stripUrlUserinfo } from './urlRedaction';
+import { ALWAYS_MASKED_HEADERS, filterParamList, maskUrlUserinfo, redactUrlParams } from './urlRedaction';
 /** URLs containing one of these are never logged, in addition to the configured blacklist. */
 export const DEFAULT_NETWORK_LOG_BLACKLIST = ['gleap.io', 'gleap.ai'];
 export const REDACTED_VALUE = '[REDACTED]';
@@ -107,15 +107,15 @@ export function redactFormBody(body, rules) {
     if (!body || rules.props.size === 0) {
         return body;
     }
-    const filtered = filterParams(body, rules);
+    const filtered = filterParamList(body, (name) => (paramNameMatches(name, rules) ? 'drop' : 'keep'));
     return filtered === null ? body : filtered;
 }
-/** Strips userinfo, removes query/fragment parameters named like a prop, and masks default sensitive URL params. */
+/** Masks the userinfo and secret parameters, and removes query and fragment parameters named like a prop. */
 export function redactUrl(url, rules) {
     if (typeof url !== 'string') {
         return url;
     }
-    return redactUrlWithRules(url, (name) => rules.props.size > 0 && paramNameMatches(name, rules));
+    return redactUrlParams(url, (name) => paramNameMatches(name, rules));
 }
 /** Redacts one entry. Returns a new entry; the input is not modified. */
 export function redactNetworkLogEntry(entry, rules) {
@@ -166,9 +166,9 @@ export function redactNetworkLogEntryOrStrip(entry, rules) {
         return stripNetworkLogEntry(entry);
     }
 }
-/** Keeps method, URL (without userinfo/query), timing and status; drops headers and bodies. */
+/** Keeps method, URL (userinfo masked, without query), timing and status; drops headers and bodies. */
 export function stripNetworkLogEntry(entry) {
-    const url = typeof entry.url === 'string' ? stripUrlUserinfo(entry.url.split(/[?#]/)[0]) : '';
+    const url = typeof entry.url === 'string' ? maskUrlUserinfo(entry.url.split(/[?#]/)[0]) : '';
     const stripped = {
         date: entry.date,
         type: entry.type,
@@ -310,25 +310,6 @@ function removePath(node, segments, index) {
         }
     }
     return changed;
-}
-/**
- * Filters an urlencoded parameter list (query string or form body). Returns null when nothing was
- * removed, so callers can keep the original string.
- */
-function filterParams(params, rules) {
-    const parts = params.split('&');
-    const kept = [];
-    let changed = false;
-    for (const part of parts) {
-        const equalsIndex = part.indexOf('=');
-        const rawName = equalsIndex > -1 ? part.slice(0, equalsIndex) : part;
-        if (rawName && paramNameMatches(decodeParamName(rawName), rules)) {
-            changed = true;
-            continue;
-        }
-        kept.push(part);
-    }
-    return changed ? kept.join('&') : null;
 }
 /**
  * A param matches when its whole name equals a prop. Bracket names (user[password]) are treated like

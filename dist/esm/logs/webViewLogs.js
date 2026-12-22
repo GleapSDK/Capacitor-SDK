@@ -6,8 +6,6 @@ import { createRedactionRules, isBlacklistedUrl, redactNetworkLogEntryOrStrip } 
 import { runOutsideZone } from './zone';
 /** Pushes are batched: at most one per channel every PUSH_DELAY_MS. */
 export const PUSH_DELAY_MS = 500;
-/** Maximum time a report-submission call waits for a log flush before continuing. */
-export const FLUSH_BEFORE_TIMEOUT_MS = 500;
 /** A channel stops auto-retrying after this many transient failures in a row (resumes on next log or flush). */
 const MAX_FAILED_PUSHES = 3;
 const GLOBAL_KEY = '__gleapWebViewLogCapture';
@@ -298,26 +296,6 @@ export function installWebViewLogCapture(target) {
         return null;
     }
 }
-function awaitFlushBounded(capture) {
-    return new Promise((resolve) => {
-        let settled = false;
-        const finish = () => {
-            if (!settled) {
-                settled = true;
-                clearTimeout(timer);
-                resolve();
-            }
-        };
-        const timer = runOutsideZone(() => setTimeout(finish, FLUSH_BEFORE_TIMEOUT_MS));
-        try {
-            Promise.resolve(capture.flushNow()).then(finish, finish);
-        }
-        catch (e) {
-            // Never block the plugin call when flushing throws synchronously.
-            finish();
-        }
-    });
-}
 /**
  * Wraps the registered plugin so the calls that affect the WebView capture reach it before they go
  * to native. Every other call passes through unchanged.
@@ -351,10 +329,8 @@ export function wrapPluginWithLogCapture(plugin, capture) {
                     return before(() => capture.disableConsole());
                 default:
                     if (FLUSH_BEFORE_METHODS.indexOf(property) > -1) {
-                        return async (...args) => {
-                            await awaitFlushBounded(capture);
-                            return method(...args);
-                        };
+                        // The pushes start before the call does, and Capacitor delivers calls in order: no need to wait.
+                        return before(() => capture.flushNow());
                     }
                     return value;
             }

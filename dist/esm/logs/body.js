@@ -1,3 +1,4 @@
+import { hasOwn } from './networkHeaders';
 /** Maximum captured size per body (request payload or response text). */
 export const MAX_BODY_SIZE = 150000;
 export const BINARY_BODY_OMITTED = '[binary body omitted]';
@@ -192,6 +193,19 @@ export function isBlob(value) {
 export function isFormData(value) {
     return typeof FormData !== 'undefined' && value instanceof FormData;
 }
+/** FormData as JSON, so its fields can be redacted like a JSON body: text fields as text, files described. */
+export function summarizeFormData(form) {
+    const summary = {};
+    form.forEach((value, name) => {
+        const text = typeof value === 'string'
+            ? value
+            : `[file ${value.name || 'blob'}, ${value.size} bytes${value.type ? `, ${value.type}` : ''}]`;
+        const existing = hasOwn(summary, name) ? summary[name] : undefined;
+        const next = existing === undefined ? text : Array.isArray(existing) ? [...existing, text] : [existing, text];
+        Object.defineProperty(summary, name, { value: next, enumerable: true, writable: true, configurable: true });
+    });
+    return capBodyText(JSON.stringify(summary));
+}
 export function isUrlSearchParams(value) {
     return typeof URLSearchParams !== 'undefined' && value instanceof URLSearchParams;
 }
@@ -216,7 +230,7 @@ export function toBytes(value) {
 }
 /**
  * The logged request payload for a fetch/XHR body. Strings and buffers are captured synchronously;
- * blobs are read asynchronously (head only). Form data, streams and documents are not captured.
+ * blobs are read asynchronously (head only); form data is summarised. Streams and documents are not read.
  */
 export function captureRequestBody(body, kind) {
     if (body === undefined || body === null) {
@@ -224,6 +238,10 @@ export function captureRequestBody(body, kind) {
     }
     if (isReadableStream(body)) {
         return STREAMING_BODY_OMITTED;
+    }
+    // Sent as multipart/form-data, which reads as binary: the fields are logged before that check.
+    if (isFormData(body)) {
+        return summarizeFormData(body);
     }
     const marker = markerForKind(kind);
     if (marker) {
@@ -238,7 +256,7 @@ export function captureRequestBody(body, kind) {
     if (isUrlSearchParams(body)) {
         return capBodyText(body.toString());
     }
-    if (isFormData(body) || isDocument(body)) {
+    if (isDocument(body)) {
         return BODY_NOT_CAPTURED;
     }
     if (isBlob(body)) {

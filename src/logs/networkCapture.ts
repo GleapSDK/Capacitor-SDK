@@ -23,8 +23,6 @@ import { addHeader, hasOwn, identityContentLength, normalizeHeaders, parseRawHea
 import { DEFAULT_NETWORK_LOG_BLACKLIST } from './redaction';
 import { runOutsideZone } from './zone';
 
-export { normalizeHeaders };
-
 export const MAX_NETWORK_ENTRIES = 30;
 
 type AnyFunction = (...args: unknown[]) => unknown;
@@ -210,13 +208,17 @@ export class NetworkCapture {
   private completeFetch(record: NetworkRecord, response: Response): void {
     try {
       const headers = normalizeHeaders(response.headers);
-      this.commitResponse(record, {
-        duration: Math.round(now() - record.startedAt),
-        status: response.status,
-        statusText: response.statusText || '',
-        headers,
-        body: this.fetchResponseBody(response, headers),
+      this.update(record, (entry) => {
+        entry.duration = Math.round(now() - record.startedAt);
+        entry.success = true;
+        entry.response = {
+          status: response.status,
+          statusText: response.statusText || '',
+          headers,
+          responseText: BODY_PENDING,
+        };
       });
+      this.setResponseText(record, this.fetchResponseBody(response, headers));
     } catch (e) {
       // Ignore.
     }
@@ -471,10 +473,10 @@ export class NetworkCapture {
       } else if (state.failure === 'timeout') {
         errorText = xhr.timeout > 0 ? `Request timed out after ${xhr.timeout} ms` : 'Request timed out';
       }
-      this.finishRecord(record, {
-        duration: Math.round(finishedAt - record.startedAt),
-        success: false,
-        response: { errorText },
+      this.update(record, (entry) => {
+        entry.duration = Math.round(finishedAt - record.startedAt);
+        entry.success = false;
+        entry.response = { errorText };
       });
       return;
     }
@@ -486,19 +488,23 @@ export class NetworkCapture {
       rawHeaders = '';
     }
     const headers = parseRawHeaders(rawHeaders);
+    this.update(record, (entry) => {
+      entry.duration = Math.round((state.headersAt !== null ? state.headersAt : finishedAt) - record.startedAt);
+      entry.success = true;
+      entry.response = {
+        status: xhr.status,
+        statusText: xhr.statusText || '',
+        headers,
+        responseText: BODY_PENDING,
+      };
+    });
     let body: string | Promise<string>;
     try {
       body = this.xhrResponseBody(xhr, headers);
     } catch (e) {
       body = BODY_NOT_CAPTURED;
     }
-    this.commitResponse(record, {
-      duration: Math.round((state.headersAt !== null ? state.headersAt : finishedAt) - record.startedAt),
-      status: xhr.status,
-      statusText: xhr.statusText || '',
-      headers,
-      body,
-    });
+    this.setResponseText(record, body);
   }
 
   /** The response is already in memory; only a bounded part of it is turned into text. */
@@ -517,7 +523,7 @@ export class NetworkCapture {
         return text === null || text === undefined ? '' : stringifyJsonHead(text);
       }
       if (kind === 'unknown' && (text.indexOf('\ufffd') > -1 || text.indexOf('\u0000') > -1)) {
-        // The browser had to replace invalid UTF-8 or the body contains NUL bytes: not a text body.
+        // The browser had to replace invalid UTF-8, or the body holds NUL bytes: not a text body.
         return BINARY_BODY_OMITTED;
       }
       return capBodyText(text);
@@ -586,6 +592,11 @@ export class NetworkCapture {
         });
       runOutsideZone(() => payload.then(setPayload, () => setPayload(BODY_NOT_CAPTURED)));
     }
+    this.records.push(record);
+    if (this.records.length > MAX_NETWORK_ENTRIES) {
+      this.records.splice(0, this.records.length - MAX_NETWORK_ENTRIES);
+    }
+    this.onChange();
     return record;
   }
 
@@ -605,53 +616,14 @@ export class NetworkCapture {
 
   private fail(record: NetworkRecord, error: unknown): void {
     try {
-      this.finishRecord(record, {
-        duration: Math.round(now() - record.startedAt),
-        success: false,
-        response: { errorText: describeError(error) },
+      this.update(record, (entry) => {
+        entry.duration = Math.round(now() - record.startedAt);
+        entry.success = false;
+        entry.response = { errorText: describeError(error) };
       });
     } catch (e) {
       // Ignore.
     }
-  }
-
-  private commitResponse(
-    record: NetworkRecord,
-    info: { duration: number; status: number; statusText: string; headers: HeaderMap; body: string | Promise<string> },
-  ): void {
-    this.finishRecord(record, {
-      duration: info.duration,
-      success: true,
-      response: {
-        status: info.status,
-        statusText: info.statusText,
-        headers: info.headers,
-        responseText: typeof info.body === 'string' ? info.body : BODY_PENDING,
-      },
-    });
-    if (typeof info.body !== 'string') {
-      this.setResponseText(record, info.body);
-    }
-  }
-
-  private finishRecord(
-    record: NetworkRecord,
-    result: Pick<GleapNetworkLogEntry, 'duration' | 'success' | 'response'>,
-  ): void {
-    if (!this.active) {
-      return;
-    }
-    record.entry.duration = result.duration;
-    record.entry.success = result.success;
-    record.entry.response = result.response;
-    record.version++;
-    if (this.records.indexOf(record) < 0) {
-      this.records.push(record);
-      if (this.records.length > MAX_NETWORK_ENTRIES) {
-        this.records.splice(0, this.records.length - MAX_NETWORK_ENTRIES);
-      }
-    }
-    this.onChange();
   }
 
   private update(record: NetworkRecord, mutate: (entry: GleapNetworkLogEntry) => void): void {

@@ -1,6 +1,6 @@
 import type { GleapNetworkLogEntry } from '../definitions';
 
-import { ALWAYS_MASKED_HEADERS, decodeParamName, redactUrlWithRules, stripUrlUserinfo } from './urlRedaction';
+import { ALWAYS_MASKED_HEADERS, filterParamList, maskUrlUserinfo, redactUrlParams } from './urlRedaction';
 
 /** URLs containing one of these are never logged, in addition to the configured blacklist. */
 export const DEFAULT_NETWORK_LOG_BLACKLIST: readonly string[] = ['gleap.io', 'gleap.ai'];
@@ -134,16 +134,16 @@ export function redactFormBody(body: string, rules: RedactionRules): string {
   if (!body || rules.props.size === 0) {
     return body;
   }
-  const filtered = filterParams(body, rules);
+  const filtered = filterParamList(body, (name) => (paramNameMatches(name, rules) ? 'drop' : 'keep'));
   return filtered === null ? body : filtered;
 }
 
-/** Strips userinfo, removes query/fragment parameters named like a prop, and masks default sensitive URL params. */
+/** Masks the userinfo and secret parameters, and removes query and fragment parameters named like a prop. */
 export function redactUrl(url: string, rules: RedactionRules): string {
   if (typeof url !== 'string') {
     return url;
   }
-  return redactUrlWithRules(url, (name) => rules.props.size > 0 && paramNameMatches(name, rules));
+  return redactUrlParams(url, (name) => paramNameMatches(name, rules));
 }
 
 /** Redacts one entry. Returns a new entry; the input is not modified. */
@@ -203,9 +203,9 @@ export function redactNetworkLogEntryOrStrip(entry: GleapNetworkLogEntry, rules:
   }
 }
 
-/** Keeps method, URL (without userinfo/query), timing and status; drops headers and bodies. */
+/** Keeps method, URL (userinfo masked, without query), timing and status; drops headers and bodies. */
 export function stripNetworkLogEntry(entry: GleapNetworkLogEntry): GleapNetworkLogEntry {
-  const url = typeof entry.url === 'string' ? stripUrlUserinfo(entry.url.split(/[?#]/)[0]) : '';
+  const url = typeof entry.url === 'string' ? maskUrlUserinfo(entry.url.split(/[?#]/)[0]) : '';
   const stripped: GleapNetworkLogEntry = {
     date: entry.date,
     type: entry.type,
@@ -355,26 +355,6 @@ function removePath(node: unknown, segments: string[], index: number): boolean {
     }
   }
   return changed;
-}
-
-/**
- * Filters an urlencoded parameter list (query string or form body). Returns null when nothing was
- * removed, so callers can keep the original string.
- */
-function filterParams(params: string, rules: RedactionRules): string | null {
-  const parts = params.split('&');
-  const kept: string[] = [];
-  let changed = false;
-  for (const part of parts) {
-    const equalsIndex = part.indexOf('=');
-    const rawName = equalsIndex > -1 ? part.slice(0, equalsIndex) : part;
-    if (rawName && paramNameMatches(decodeParamName(rawName), rules)) {
-      changed = true;
-      continue;
-    }
-    kept.push(part);
-  }
-  return changed ? kept.join('&') : null;
 }
 
 /**

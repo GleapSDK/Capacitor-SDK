@@ -1,6 +1,4 @@
 import type { GleapNetworkLogEntry } from '../definitions';
-import { normalizeHeaders } from './networkHeaders';
-export { normalizeHeaders };
 export declare const MAX_NETWORK_ENTRIES = 30;
 export interface NetworkLogSnapshot {
     id: number;
@@ -51,8 +49,6 @@ export declare class NetworkCapture {
     private createRecord;
     private setResponseText;
     private fail;
-    private commitResponse;
-    private finishRecord;
     private update;
     private resolveUrl;
     /**

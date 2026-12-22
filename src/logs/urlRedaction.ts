@@ -20,184 +20,118 @@ export const ALWAYS_MASKED_HEADERS: ReadonlySet<string> = new Set([
   'x-file-session',
 ]);
 
-/** Query and fragment parameter names whose values are always masked when not already removed by rules. */
-export const DEFAULT_SENSITIVE_URL_PARAMS: ReadonlySet<string> = new Set([
+/** Query and fragment parameters whose value is always masked (the same list in every Gleap SDK). */
+const SECRET_URL_PARAMS: ReadonlySet<string> = new Set([
   'token',
   'access_token',
-  'accesstoken',
   'id_token',
-  'idtoken',
   'refresh_token',
-  'refreshtoken',
-  'auth_token',
-  'authtoken',
-  'auth',
-  'authorization',
   'api_key',
   'apikey',
-  'x-api-key',
-  'api-key',
-  'api_token',
-  'apitoken',
-  'client_secret',
-  'clientsecret',
-  'secret',
   'password',
-  'passwd',
-  'pwd',
-  'pass',
-  'session',
-  'session_id',
-  'sessionid',
-  'sid',
+  'secret',
   'jwt',
-  'bearer',
-  'signature',
-  'sig',
-  'x-amz-signature',
   'x-amz-security-token',
-  'x-amz-credential',
-  'x-goog-signature',
-  'x-goog-credential',
-  'gleap_hash',
-  'gleaphash',
-  'gleap_grant',
-  'gleapgrant',
-  'gleapfile',
-  'user_hash',
-  'userhash',
-  'private_key',
-  'access_key',
-  'secret_key',
-  'csrf_token',
-  'xsrf_token',
+  'x-amz-signature',
+  'sig',
 ]);
 
-const SCHEME_AUTHORITY_PREFIX = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
+const PARAM_ACTION = { keep: 'keep', drop: 'drop', mask: 'mask' } as const;
+
+export type ParamAction = (typeof PARAM_ACTION)[keyof typeof PARAM_ACTION];
+
+const AUTHORITY = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/?#]*)/;
 
 /** Decodes an urlencoded parameter name, falling back to the raw name on malformed percent-encoding. */
 export function decodeParamName(rawName: string): string {
   try {
     return decodeURIComponent(rawName.replace(/\+/g, ' '));
   } catch (e) {
-    // Malformed percent-encoding: keep raw parameter name for matching.
+    // Malformed percent-encoding: match the raw name.
     return rawName;
   }
 }
 
-/** Strips userinfo (user:pass@) from the authority section of a URL without touching @ in path/query/fragment. */
-export function stripUrlUserinfo(url: string): string {
-  const match = SCHEME_AUTHORITY_PREFIX.exec(url);
+/** Replaces the userinfo (user:pass@) of a URL with "***@"; an @ in path, query or fragment stays. */
+export function maskUrlUserinfo(url: string): string {
+  const match = AUTHORITY.exec(url);
   if (!match) {
     return url;
   }
-  const authorityStart = match[0].length;
-  const delimMatch = /[/?#]/.exec(url.slice(authorityStart));
-  const authorityEnd = delimMatch ? authorityStart + delimMatch.index : url.length;
-  const authority = url.slice(authorityStart, authorityEnd);
-  const atIndex = authority.lastIndexOf('@');
-  if (atIndex < 0) {
+  const at = match[2].lastIndexOf('@');
+  if (at < 0) {
     return url;
   }
-  return url.slice(0, authorityStart) + authority.slice(atIndex + 1) + url.slice(authorityEnd);
+  return `${match[1]}***@${match[2].slice(at + 1)}${url.slice(match[0].length)}`;
 }
 
-function isDefaultSensitiveParam(name: string): boolean {
+/** Whether a parameter's value is always masked: its name, or the last part of a bracketed name. */
+function isSecretUrlParam(name: string): boolean {
   const lower = name.toLowerCase();
-  if (DEFAULT_SENSITIVE_URL_PARAMS.has(lower)) {
-    return true;
-  }
-  if (lower.indexOf('[') < 0) {
-    return false;
-  }
-  const segments = lower
-    .replace(/\]/g, '')
-    .split('[')
-    .filter((segment) => segment.length > 0);
-  for (const segment of segments) {
-    if (DEFAULT_SENSITIVE_URL_PARAMS.has(segment)) {
-      return true;
-    }
-  }
-  return false;
+  const open = lower.lastIndexOf('[');
+  const last = open > -1 ? lower.slice(open + 1).replace(/\]+$/, '') : lower;
+  return SECRET_URL_PARAMS.has(last);
 }
 
-function redactParamList(params: string, matchesProp: (name: string) => boolean): string | null {
-  const parts = params.split('&');
+/**
+ * Applies an action to each parameter of an urlencoded list (query, fragment or form body). Kept and masked
+ * parameters keep their encoding, and an empty value stays empty. Returns null when nothing changed.
+ */
+export function filterParamList(params: string, actionFor: (name: string) => ParamAction): string | null {
   const kept: string[] = [];
   let changed = false;
-  for (const part of parts) {
+  for (const part of params.split('&')) {
     const equalsIndex = part.indexOf('=');
     const rawName = equalsIndex > -1 ? part.slice(0, equalsIndex) : part;
-    if (!rawName) {
-      kept.push(part);
-      continue;
-    }
-    const decoded = decodeParamName(rawName);
-    if (matchesProp(decoded)) {
+    const action = rawName ? actionFor(decodeParamName(rawName)) : PARAM_ACTION.keep;
+    if (action === PARAM_ACTION.drop) {
       changed = true;
-      continue;
-    }
-    if (equalsIndex > -1 && isDefaultSensitiveParam(decoded)) {
+    } else if (action === PARAM_ACTION.mask && equalsIndex > -1 && equalsIndex < part.length - 1) {
       kept.push(`${rawName}=${REDACTED}`);
       changed = true;
-      continue;
+    } else {
+      kept.push(part);
     }
-    kept.push(part);
   }
   return changed ? kept.join('&') : null;
 }
 
-function redactFragment(hash: string, matchesProp: (name: string) => boolean): string | null {
-  if (!hash || hash.length <= 1) {
-    return null;
-  }
+function filterFragment(hash: string, actionFor: (name: string) => ParamAction): string | null {
   const body = hash.slice(1);
+  // A hash route keeps its parameters after "?" (#/route?token=...); an OAuth callback has them directly.
   const queryIndex = body.indexOf('?');
-  if (queryIndex > -1) {
-    const filtered = redactParamList(body.slice(queryIndex + 1), matchesProp);
-    if (filtered === null) {
-      return null;
-    }
-    return '#' + body.slice(0, queryIndex) + (filtered ? `?${filtered}` : '');
-  }
-  if (body.indexOf('=') < 0) {
+  if (queryIndex < 0 && body.indexOf('=') < 0) {
     return null;
   }
-  const filtered = redactParamList(body, matchesProp);
-  if (filtered === null) {
-    return null;
+  if (queryIndex < 0) {
+    const filtered = filterParamList(body, actionFor);
+    return filtered === null ? null : filtered ? `#${filtered}` : '';
   }
-  return filtered ? `#${filtered}` : '';
+  const filtered = filterParamList(body.slice(queryIndex + 1), actionFor);
+  return filtered === null ? null : `#${body.slice(0, queryIndex)}${filtered ? `?${filtered}` : ''}`;
 }
 
 /**
- * Strips URL userinfo, removes query/fragment parameters matching configured props, and masks
- * default sensitive query/fragment parameters. Returns the URL untouched when nothing matched.
+ * Masks the userinfo, removes the query and fragment parameters that matchesProp names and masks the secret
+ * ones. Returns the URL untouched when nothing matched.
  */
-export function redactUrlWithRules(url: string, matchesProp: (name: string) => boolean): string {
-  const sanitized = stripUrlUserinfo(url);
-  const hashIndex = sanitized.indexOf('#');
-  const main = hashIndex > -1 ? sanitized.slice(0, hashIndex) : sanitized;
-  const hash = hashIndex > -1 ? sanitized.slice(hashIndex) : '';
-
-  let nextMain = main;
-  let changed = sanitized !== url;
+export function redactUrlParams(url: string, matchesProp: (name: string) => boolean): string {
+  const actionFor = (name: string): ParamAction =>
+    matchesProp(name) ? PARAM_ACTION.drop : isSecretUrlParam(name) ? PARAM_ACTION.mask : PARAM_ACTION.keep;
+  const masked = maskUrlUserinfo(url);
+  const hashIndex = masked.indexOf('#');
+  let main = hashIndex > -1 ? masked.slice(0, hashIndex) : masked;
+  let hash = hashIndex > -1 ? masked.slice(hashIndex) : '';
   const queryIndex = main.indexOf('?');
   if (queryIndex > -1) {
-    const filteredQuery = redactParamList(main.slice(queryIndex + 1), matchesProp);
-    if (filteredQuery !== null) {
-      nextMain = main.slice(0, queryIndex) + (filteredQuery ? `?${filteredQuery}` : '');
-      changed = true;
+    const query = filterParamList(main.slice(queryIndex + 1), actionFor);
+    if (query !== null) {
+      main = main.slice(0, queryIndex) + (query ? `?${query}` : '');
     }
   }
-
-  let nextHash = hash;
-  const filteredHash = redactFragment(hash, matchesProp);
-  if (filteredHash !== null) {
-    nextHash = filteredHash;
-    changed = true;
+  const fragment = hash ? filterFragment(hash, actionFor) : null;
+  if (fragment !== null) {
+    hash = fragment;
   }
-
-  return changed ? nextMain + nextHash : url;
+  return main + hash;
 }

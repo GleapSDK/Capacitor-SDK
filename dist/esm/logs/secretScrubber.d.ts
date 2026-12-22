@@ -1,2 +1,2 @@
-/** Scrubs common credentials (JWTs, Bearer tokens, auth headers, api_key/password assignments) from console text. */
-export declare function scrubSecrets(text: string): string;
+/** Masks credentials (auth headers, cookies, secret keys, URL tokens, JWTs, private keys) in a console line. */
+export declare function scrubLogText(text: string): string;

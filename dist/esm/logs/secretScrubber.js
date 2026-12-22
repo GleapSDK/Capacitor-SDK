@@ -1,31 +1,35 @@
+// The console scrubber every Gleap SDK shares: portable regular expressions (no lookbehind) that run in
+// linear time, so a hostile log line cannot stall the app.
 const REDACTED = '[REDACTED]';
-// 3-part JWT (header.payload.signature, where header and payload are base64url-encoded JSON starting with "eyJ").
-const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*/g;
-// Bearer tokens (OAuth / API tokens).
-const BEARER_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
-// Quoted JSON / JS object entries for Authorization / Cookie headers.
-const DOUBLE_QUOTED_HEADER_PATTERN = /"((?:proxy-)?authorization|(?:set-)?cookie)"(\s*:\s*)"(?:[^"\\\r\n]|\\.)*"/gi;
-const SINGLE_QUOTED_HEADER_PATTERN = /'((?:proxy-)?authorization|(?:set-)?cookie)'(\s*:\s*)'(?:[^'\\\r\n]|\\.)*'/gi;
-// Unquoted header lines or inline key: value pairs for Authorization / Cookie.
-const UNQUOTED_HEADER_PATTERN = /\b((?:proxy-)?authorization|(?:set-)?cookie)(\s*:\s*)(?:"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|[^\r\n,}]+)/gi;
-// Quoted JSON / JS object entries for common inline credential keys.
-const DOUBLE_QUOTED_SECRET_PATTERN = /"(api[-_]?key|pass(?:word|wd)|pwd|(?:access|refresh|id)[-_]?token|client[-_]?secret)"(\s*[:=]\s*)"(?:[^"\\\r\n]|\\.)*"/gi;
-const SINGLE_QUOTED_SECRET_PATTERN = /'(api[-_]?key|pass(?:word|wd)|pwd|(?:access|refresh|id)[-_]?token|client[-_]?secret)'(\s*[:=]\s*)'(?:[^'\\\r\n]|\\.)*'/gi;
-// Unquoted key=value or key: value credentials (e.g. api_key=..., password=...).
-const UNQUOTED_SECRET_PATTERN = /\b(api[-_]?key|pass(?:word|wd)|pwd|(?:access|refresh|id)[-_]?token|client[-_]?secret)(\s*[:=]\s*)(?:"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|[^\s&;,}\r\n"']+)/gi;
-/** Scrubs common credentials (JWTs, Bearer tokens, auth headers, api_key/password assignments) from console text. */
-export function scrubSecrets(text) {
-    if (!text) {
+const SECRET_KEYS = 'api[_-]?key|api[_-]?token|access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|csrf[_-]?token|xsrf[_-]?token|security[_-]?token|client[_-]?secret|private[_-]?key|gleap-hash|gleap-grant|x-file-session|passwd|password|secret';
+const URL_PARAMS = 'token|access_token|id_token|refresh_token|api_key|apikey|password|secret|jwt|x-amz-security-token|x-amz-signature|sig';
+// "key": / key= / \"key\": and never a value that is only a literal (password: undefined is a useful hint).
+const SEPARATOR = String.raw `(\\?["']?\s*[:=]\s*)(?!\\?["']?(?:undefined|null|true|false|nil|none|nan)\b)`;
+const QUOTED = String.raw `"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|\\"[^"\\\r\n]*(?:\\")?`;
+const PEM = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
+const USERINFO = /(:\/\/)[^\s/?#@"'\\]+@/g;
+const URL_PARAM = new RegExp(`([?&#](?:${URL_PARAMS})=)[^&#\\s"'<>\\\\]+`, 'gi');
+const HEADER = new RegExp(`(authorization|cookie)${SEPARATOR}(${QUOTED}|\\[[^\\]\\r\\n]*\\]?|[^\\r\\n"'}\\]\\[\\\\]+)`, 'gi');
+const KEY_VALUE = new RegExp(`(${SECRET_KEYS})${SEPARATOR}(${QUOTED}|[^\\s"'&,;}\\])\\[{\\\\]+)`, 'gi');
+const JWT = /(^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*)?/g;
+const SCHEME = /\b(Bearer|bearer|BEARER|Basic|basic|BASIC)(\s+)(?=[A-Za-z.+/~-]*(?:[0-9_=]|[a-z][A-Z]))[A-Za-z0-9._~+/=-]{8,}/g;
+// quality-allow params: String.replace calls it with the match and its groups.
+const mask = (_match, key, separator, value) => {
+    const quote = value.startsWith('\\"') ? '\\"' : /^["']/.test(value) ? value[0] : '';
+    return key + separator + quote + REDACTED + quote;
+};
+/** Masks credentials (auth headers, cookies, secret keys, URL tokens, JWTs, private keys) in a console line. */
+export function scrubLogText(text) {
+    if (typeof text !== 'string' || text.length === 0) {
         return text;
     }
     return text
-        .replace(JWT_PATTERN, REDACTED)
-        .replace(BEARER_PATTERN, `$1${REDACTED}`)
-        .replace(DOUBLE_QUOTED_HEADER_PATTERN, `"$1"$2"${REDACTED}"`)
-        .replace(SINGLE_QUOTED_HEADER_PATTERN, `'$1'$2'${REDACTED}'`)
-        .replace(UNQUOTED_HEADER_PATTERN, `$1$2${REDACTED}`)
-        .replace(DOUBLE_QUOTED_SECRET_PATTERN, `"$1"$2"${REDACTED}"`)
-        .replace(SINGLE_QUOTED_SECRET_PATTERN, `'$1'$2'${REDACTED}'`)
-        .replace(UNQUOTED_SECRET_PATTERN, `$1$2${REDACTED}`);
+        .replace(PEM, REDACTED)
+        .replace(USERINFO, '$1***@')
+        .replace(URL_PARAM, `$1${REDACTED}`)
+        .replace(HEADER, mask)
+        .replace(KEY_VALUE, mask)
+        .replace(JWT, `$1${REDACTED}`)
+        .replace(SCHEME, `$1$2${REDACTED}`);
 }
 //# sourceMappingURL=secretScrubber.js.map
