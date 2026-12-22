@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 19.13.0
 Fix (iOS): every plugin call runs the native SDK on the main thread; opening the widget and other UI calls no longer run on Capacitor's background queue.
 Fix (iOS): `getIdentity()` no longer returns the session's `gleapId` and `gleapHash`, and reports an empty `userId` for a guest, as on Android and web.
 Fix (iOS): a token request from `setUserJwtProvider` that the app never answers is dropped after 15 seconds, as on Android, and agent tool runs left unanswered are capped at 64, so they no longer pile up in memory.
@@ -18,6 +18,15 @@ WebView logs (iOS and Android): FormData request bodies are logged as their text
 WebView logs (iOS and Android): a failed log push no longer stops log capture for the rest of the session.
 Fix (web): `getIdentity()` reports an empty `userId` when the JavaScript SDK has no session yet.
 Fix: `setUserJwtProvider` can be called again after registering its listener failed.
+With the native SDKs and the JavaScript SDK 19.13.0:
+Android: a window with `FLAG_SECURE` is completely black in bug report screenshots, replays and silent crash reports too, so bug reports from such a screen show no content.
+Reports carry more device context (memory, CPU, thermal state, network, orientation, time zone). Android tablets report the device type `tablet` instead of `mobile`; audience rules on the device type see them as tablets.
+The screenshot in a bug form shows the app without the chat button, and screen readers find the button by name.
+Fix (iOS): events tracked before `clearIdentity` are no longer sent with the next user's session, and replays go on after Control Center, an alert or Face ID.
+Web: phones in landscape show the widget in its phone layout, and console and network logs mask credentials with the same rules as in the apps. See the JavaScript SDK's release notes for 19.13.0.
+Updated native iOS dependency to 19.13.0
+Updated native Android dependency to 19.13.0
+Updated the JavaScript SDK to 19.13.0
 
 ## 19.12.1
 Fix (Android): switch `proguard-android.txt` to `proguard-android-optimize.txt` in `android/build.gradle` so apps on Capacitor 9 / Android Gradle Plugin 9 build cleanly (still compatible with Capacitor 7 and 8).
