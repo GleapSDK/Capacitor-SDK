@@ -4,7 +4,8 @@ const REDACTED = '[REDACTED]';
 const SECRET_KEYS = 'api[_-]?key|api[_-]?token|access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|csrf[_-]?token|xsrf[_-]?token|security[_-]?token|client[_-]?secret|private[_-]?key|gleap-hash|gleap-grant|x-file-session|passwd|password|secret';
 const URL_PARAMS = 'token|access_token|id_token|refresh_token|api_key|apikey|password|secret|jwt|x-amz-security-token|x-amz-signature|sig';
 // "key": / key= / \"key\": and never a value that is only a literal (password: undefined is a useful hint).
-const SEPARATOR = String.raw `(\\?["']?\s*[:=]\s*)(?!\\?["']?(?:undefined|null|true|false|nil|none|nan)\b)`;
+// Swift prints an optional as Optional("..."): the wrapper stays, the value in its quotes is masked.
+const SEPARATOR = String.raw `(\\?["']?\s*[:=]\s*(?:Optional\((?=\\?["']))?)(?!\\?["']?(?:undefined|null|true|false|nil|none|nan)\b)`;
 const QUOTED = String.raw `"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|\\"[^"\\\r\n]*(?:\\")?`;
 const BARE = String.raw `[^\s"'&,;}\])\[{\\]+`;
 // "token" alone also names parser tokens and counts, and "Failed to get token: IOException" is no credential:
