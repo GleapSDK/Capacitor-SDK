@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+WebView logs (iOS and Android): console lines also mask a value named only `token`, such as `token=abc123` or `{"token":"abc123"}`. Lines such as `Unexpected token: }`, `token: 5` and `Failed to get token: IOException` stay readable.
+
 ## 19.13.0
 Fix (iOS): every plugin call runs the native SDK on the main thread; opening the widget and other UI calls no longer run on Capacitor's background queue.
 Fix (iOS): `getIdentity()` no longer returns the session's `gleapId` and `gleapHash`, and reports an empty `userId` for a guest, as on Android and web.
