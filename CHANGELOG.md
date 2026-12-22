@@ -1,7 +1,16 @@
 # Changelog
 
-## Unreleased
+## 20.0.0
+All Gleap SDKs move to 20.0.0 together. There are no breaking changes: updating from 19.x needs no code changes.
+
 WebView logs (iOS and Android): console lines also mask a value named only `token`, such as `token=abc123` or `{"token":"abc123"}`. Lines such as `Unexpected token: }`, `token: 5` and `Failed to get token: IOException` stay readable.
+The native SDKs and the JavaScript SDK mask the same values.
+iOS: the chat button and the notifications show at the bottom right when the project has no button position saved. Before, the button stuck to the left edge.
+Android: screen readers read the chat button as "Feedback" when the project has no button text saved. Before, they read "null".
+Web: the JavaScript SDK is about 15% smaller before compression. It is built for the browsers it already needed: Chrome and Edge 80, Firefox 74 and Safari 13.1 or newer.
+Updated native iOS dependency to 20.0.0
+Updated native Android dependency to 20.0.0
+Updated the JavaScript SDK to 20.0.0
 
 ## 19.13.0
 Fix (iOS): every plugin call runs the native SDK on the main thread; opening the widget and other UI calls no longer run on Capacitor's background queue.
