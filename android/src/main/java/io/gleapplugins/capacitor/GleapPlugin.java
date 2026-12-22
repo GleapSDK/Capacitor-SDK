@@ -73,8 +73,8 @@ public class GleapPlugin extends Plugin {
     private static final long USER_JWT_REQUEST_FORGET_MS = 15000;
     // The native SDK asks one token at a time, so more than a few pending requests are stale ones.
     private static final int USER_JWT_PENDING_MAX = 16;
+    // A tool may wait on the user for long (a payment, a file picker), so only this many unanswered runs bound it.
     private static final int AGENT_TOOL_PENDING_MAX = 64;
-    private static final long AGENT_TOOL_REQUEST_FORGET_MS = 120000;
     private static final int LOG_FLUSH_PENDING_MAX = 32;
     // Network log settings from the last loaded config, for the WebView log capture.
     private volatile JSObject lastLogConfig;
@@ -835,20 +835,6 @@ public class GleapPlugin extends Plugin {
                 }
                 final String executionId = UUID.randomUUID().toString();
                 pendingAgentToolExecutions.put(executionId, callback);
-                mainHandler.postDelayed(
-                    new Runnable() {
-                        @Override
-                        public void run() {
-                            GleapAgentToolResultCallback stale = pendingAgentToolExecutions.remove(executionId);
-                            if (stale != null) {
-                                try {
-                                    stale.onResult("");
-                                } catch (Exception ignore) {}
-                            }
-                        }
-                    },
-                    AGENT_TOOL_REQUEST_FORGET_MS
-                );
 
                 JSObject eventData = new JSObject();
                 eventData.put("executionId", executionId);

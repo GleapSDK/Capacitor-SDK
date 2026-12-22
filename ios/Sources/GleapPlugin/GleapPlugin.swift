@@ -106,8 +106,8 @@ public class GleapPlugin: CAPPlugin, CAPBridgedPlugin, GleapDelegate {
 
     private static let userJwtPendingMax = 16
     private static let userJwtRequestForgetSeconds: TimeInterval = 15
+    // A tool may wait on the user for long (a payment, a file picker), so only this many unanswered runs bound it.
     private static let agentToolPendingMax = 64
-    private static let agentToolRequestForgetSeconds: TimeInterval = 120
     private static let logFlushPendingMax = 32
 
     deinit {
@@ -740,12 +740,6 @@ public class GleapPlugin: CAPPlugin, CAPBridgedPlugin, GleapDelegate {
                         "name": name,
                         "params": params
                     ])
-
-                    DispatchQueue.main.asyncAfter(deadline: .now() + Self.agentToolRequestForgetSeconds) { [weak self] in
-                        if let stale = self?.pendingAgentToolExecutions.removeValue(forKey: executionId) {
-                            stale("")
-                        }
-                    }
                 }
             })
             call.resolve()
