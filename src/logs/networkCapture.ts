@@ -18,12 +18,13 @@ import {
   stringifyJsonHead,
   toBytes,
 } from './body';
+import type { HeaderMap } from './networkHeaders';
+import { addHeader, hasOwn, identityContentLength, normalizeHeaders, parseRawHeaders } from './networkHeaders';
 import { DEFAULT_NETWORK_LOG_BLACKLIST } from './redaction';
 import { runOutsideZone } from './zone';
 
 export const MAX_NETWORK_ENTRIES = 30;
 
-type HeaderMap = { [name: string]: string };
 type AnyFunction = (...args: unknown[]) => unknown;
 
 interface NetworkRecord {
@@ -369,6 +370,9 @@ export class NetworkCapture {
   }
 
   private onXhrOpen(xhr: object, method: unknown, url: unknown): void {
+    if (!this.active) {
+      return;
+    }
     this.xhrStates.set(xhr, {
       method: String(method || 'GET').toUpperCase(),
       url: this.resolveUrl(isUrl(url) ? url.href : url),
@@ -381,9 +385,12 @@ export class NetworkCapture {
   }
 
   private onXhrHeader(xhr: object, name: unknown, value: unknown): void {
+    if (!this.active) {
+      return;
+    }
     const state = this.xhrStates.get(xhr);
     if (state && typeof name === 'string') {
-      addHeader(state.headers, name, String(value));
+      addHeader(state.headers, { name, value: String(value) });
     }
   }
 
@@ -515,8 +522,8 @@ export class NetworkCapture {
       if (typeof text !== 'string') {
         return text === null || text === undefined ? '' : stringifyJsonHead(text);
       }
-      if (kind === 'unknown' && text.indexOf('�') > -1) {
-        // The browser had to replace invalid UTF-8: not a text body.
+      if (kind === 'unknown' && (text.indexOf('\ufffd') > -1 || text.indexOf('\u0000') > -1)) {
+        // The browser had to replace invalid UTF-8, or the body holds NUL bytes: not a text body.
         return BINARY_BODY_OMITTED;
       }
       return capBodyText(text);
@@ -674,76 +681,6 @@ function isRequest(value: unknown): value is Request {
 
 function isUrl(value: unknown): value is URL {
   return typeof URL !== 'undefined' && value instanceof URL;
-}
-
-function hasOwn(object: object, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(object, key);
-}
-
-function addHeader(headers: HeaderMap, name: string, value: string): void {
-  const key = name.trim().toLowerCase();
-  if (!key || key === '__proto__') {
-    return;
-  }
-  headers[key] = hasOwn(headers, key) ? `${headers[key]}, ${value}` : value;
-}
-
-/** Headers | [name, value][] | record -> { lowercased name: value }, repeated names joined with ", ". */
-export function normalizeHeaders(headers: unknown): HeaderMap {
-  const result: HeaderMap = {};
-  if (!headers) {
-    return result;
-  }
-  try {
-    if (typeof Headers !== 'undefined' && headers instanceof Headers) {
-      headers.forEach((value, name) => addHeader(result, name, value));
-      return result;
-    }
-    if (Array.isArray(headers)) {
-      for (const pair of headers) {
-        if (pair && pair.length >= 2) {
-          addHeader(result, String(pair[0]), String(pair[1]));
-        }
-      }
-      return result;
-    }
-    if (typeof headers === 'object') {
-      const record = headers as { [name: string]: unknown };
-      for (const name of Object.keys(record)) {
-        const value = record[name];
-        if (value !== undefined && value !== null) {
-          addHeader(result, name, String(value));
-        }
-      }
-    }
-  } catch (e) {
-    // Ignore.
-  }
-  return result;
-}
-
-function parseRawHeaders(raw: string): HeaderMap {
-  const result: HeaderMap = {};
-  if (typeof raw !== 'string') {
-    return result;
-  }
-  for (const line of raw.split(/\r?\n/)) {
-    const index = line.indexOf(':');
-    if (index > 0) {
-      addHeader(result, line.slice(0, index), line.slice(index + 1).trim());
-    }
-  }
-  return result;
-}
-
-/** content-length when it describes the decoded body (no content-encoding), else null. */
-function identityContentLength(headers: HeaderMap): number | null {
-  const encoding = (headers['content-encoding'] || '').trim().toLowerCase();
-  if (encoding && encoding !== 'identity') {
-    return null;
-  }
-  const length = parseInt(headers['content-length'] || '', 10);
-  return isFinite(length) && length >= 0 ? length : null;
 }
 
 function describeError(error: unknown): string {

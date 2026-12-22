@@ -60,6 +60,13 @@ describe('blacklist', () => {
     expect(isBlacklistedUrl('https://example.com/public', rules)).toBe(false);
   });
 
+  it('matches blacklist entries case-insensitively even when rules were constructed directly', () => {
+    const rules = { props: new Set<string>(), paths: [], blacklist: ['Secret.Example.COM/Admin'] };
+    expect(isBlacklistedUrl('https://secret.example.com/admin/users', rules)).toBe(true);
+    expect(isBlacklistedUrl('https://SECRET.EXAMPLE.COM/ADMIN/users', rules)).toBe(true);
+    expect(isBlacklistedUrl('https://other.example.com/public', rules)).toBe(false);
+  });
+
   it('removes blacklisted entries from the list', () => {
     const rules = createRedactionRules([], ['tracking']);
     const logs = redactNetworkLogs(
@@ -107,6 +114,36 @@ describe('headers', () => {
   it('removes a credential header entirely when it is a prop', () => {
     const rules = createRedactionRules(['authorization'], []);
     expect(redactHeaders({ Authorization: 'Bearer abc' }, rules)).toEqual({});
+  });
+
+  it('always masks all 16 default sensitive headers regardless of casing', () => {
+    const rules = createRedactionRules([], []);
+    const headers: { [name: string]: string } = {
+      Authorization: 'Bearer a',
+      'Proxy-Authorization': 'Basic b',
+      Cookie: 'sid=1',
+      'Set-Cookie': 'sid=2',
+      'X-Api-Key': 'k1',
+      'Api-Key': 'k2',
+      'X-Auth-Token': 't1',
+      'X-Access-Token': 't2',
+      'X-CSRF-Token': 'c1',
+      'X-XSRF-Token': 'c2',
+      'X-Session-Token': 's1',
+      'X-Amz-Security-Token': 'aws1',
+      'Api-Token': 'at1',
+      'Gleap-Hash': 'gh1',
+      'Gleap-Grant': 'gg1',
+      'X-File-Session': 'fs1',
+      Accept: 'application/json',
+    };
+    const redacted = redactHeaders(headers, rules);
+    expect(redacted?.Accept).toBe('application/json');
+    for (const key of Object.keys(headers)) {
+      if (key !== 'Accept') {
+        expect(redacted?.[key]).toBe(REDACTED_VALUE);
+      }
+    }
   });
 });
 
@@ -175,6 +212,16 @@ describe('JSON bodies', () => {
     );
   });
 
+  it('fails closed on truncated JSON when an ignored key holds an object or array', () => {
+    const marker = '\n… [truncated, 200000 bytes]';
+    const rules = createRedactionRules(['credentials', 'tokens'], []);
+    expect(redactJsonBody('{"ok":true,"credentials":{"secret":"s1","key":"k1"},"tail":"cut' + marker, rules)).toBe(
+      BODY_NOT_CAPTURED,
+    );
+    expect(redactJsonBody('{"ok":true,"credentials":{"secret":"s1"' + marker, rules)).toBe(BODY_NOT_CAPTURED);
+    expect(redactJsonBody('{"ok":true,"Tokens":["tok1","tok2"' + marker, rules)).toBe(BODY_NOT_CAPTURED);
+  });
+
   it('does nothing without props', () => {
     const rules = createRedactionRules([], []);
     const body = '{"password":"x"}';
@@ -214,6 +261,27 @@ describe('form bodies and query parameters', () => {
     expect(redactUrl('https://x.com/a?token=abc', rules)).toBe('https://x.com/a');
     const untouched = 'https://x.com/a?q=a+b&z=%7E';
     expect(redactUrl(untouched, rules)).toBe(untouched);
+  });
+
+  it('masks URL userinfo without altering @ in path, query or fragment', () => {
+    const rules = createRedactionRules([], []);
+    expect(
+      redactUrl('https://alice:hunter2@api.example.com:8443/users/bob@example.com?email=a@b.c#at@end', rules),
+    ).toBe('https://***@api.example.com:8443/users/bob@example.com?email=a@b.c#at@end');
+    expect(redactUrl('https://user@api.example.com/v1', rules)).toBe('https://***@api.example.com/v1');
+    expect(stripNetworkLogEntry(entry({ url: 'https://user:pass@api.example.com/v1?secret=1' })).url).toBe(
+      'https://***@api.example.com/v1',
+    );
+  });
+
+  it('masks default sensitive query and fragment keys even without configured props', () => {
+    const rules = createRedactionRules([], []);
+    expect(
+      redactUrl('https://api.example.com/cb?access_token=tok1&api_key=k1&page=2#id_token=jwt1&state=ok', rules),
+    ).toBe('https://api.example.com/cb?access_token=[REDACTED]&api_key=[REDACTED]&page=2#id_token=[REDACTED]&state=ok');
+    expect(redactUrl('https://app.example.com/#/callback?refresh_token=rt1&tab=home', rules)).toBe(
+      'https://app.example.com/#/callback?refresh_token=[REDACTED]&tab=home',
+    );
   });
 });
 
@@ -343,5 +411,40 @@ describe('stripNetworkLogEntry', () => {
     expect(
       stripNetworkLogEntry(entry({ success: false, response: { errorText: 'Request timed out' } })).response,
     ).toEqual({ errorText: 'Request timed out' });
+  });
+});
+
+// The logging contract all Gleap SDKs share for URLs.
+describe('URL contract', () => {
+  it.each([
+    ['https://user:pass@a.com/x', 'https://***@a.com/x'],
+    ['https://a.com/x?token=abc&tab=1', 'https://a.com/x?token=[REDACTED]&tab=1'],
+    ['https://a.com/x?TOKEN=abc&tab=1', 'https://a.com/x?TOKEN=[REDACTED]&tab=1'],
+    [
+      'https://a.com/x?user%5Bpassword%5D=abc&user[name]=x',
+      'https://a.com/x?user%5Bpassword%5D=[REDACTED]&user[name]=x',
+    ],
+    ['https://a.com/cb#access_token=abc&state=1', 'https://a.com/cb#access_token=[REDACTED]&state=1'],
+    ['https://a.com/#/route?token=abc&x=1', 'https://a.com/#/route?token=[REDACTED]&x=1'],
+    ['/api/me?api_key=abc', '/api/me?api_key=[REDACTED]'],
+    ['https://a.com/p@2x.png?q=x#section', 'https://a.com/p@2x.png?q=x#section'],
+    ['https://a.com/x?token=', 'https://a.com/x?token='],
+    ['https://a.com/x?mytoken=abc', 'https://a.com/x?mytoken=abc'],
+  ])('redacts %s', (input, expected) => {
+    expect(redactUrl(input, createRedactionRules([], []))).toBe(expected);
+  });
+
+  it('masks the last part of a bracketed name only', () => {
+    const rules = createRedactionRules([], []);
+    expect(redactUrl('https://a.com/x?auth[token]=abc&token[kind]=bearer', rules)).toBe(
+      'https://a.com/x?auth[token]=[REDACTED]&token[kind]=bearer',
+    );
+  });
+
+  it('removes a configured prop and masks a secret param in the same query', () => {
+    const rules = createRedactionRules(['custom'], []);
+    expect(redactUrl('https://a.com/x?custom=1&password=pw&keep=ok#sig=abc&section=top', rules)).toBe(
+      'https://a.com/x?password=[REDACTED]&keep=ok#sig=[REDACTED]&section=top',
+    );
   });
 });

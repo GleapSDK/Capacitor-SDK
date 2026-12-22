@@ -611,9 +611,6 @@ export class GleapWeb extends WebPlugin implements GleapPlugin, GleapUserJwtProv
     feedbackFlow?: string | undefined;
     showBackButton?: boolean | undefined;
   }): Promise<{ startedFeedbackFlow: boolean }> {
-    if (!options.feedbackFlow) {
-    }
-
     Gleap.startFeedbackFlow(
       options.feedbackFlow ?? 'bugreporting',
       options.showBackButton,
@@ -626,9 +623,6 @@ export class GleapWeb extends WebPlugin implements GleapPlugin, GleapUserJwtProv
     botId?: string | undefined;
     showBackButton?: boolean | undefined;
   }): Promise<{ startedBot: boolean }> {
-    if (!options.botId) {
-    }
-
     Gleap.startBot(options.botId ?? '', options.showBackButton);
 
     return { startedBot: true };

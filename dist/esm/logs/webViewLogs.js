@@ -1,11 +1,12 @@
 import { Capacitor } from '@capacitor/core';
+import { isUnimplemented } from '../userJwtProvider';
 import { ConsoleCapture } from './consoleCapture';
 import { NetworkCapture } from './networkCapture';
 import { createRedactionRules, isBlacklistedUrl, redactNetworkLogEntryOrStrip } from './redaction';
 import { runOutsideZone } from './zone';
 /** Pushes are batched: at most one per channel every PUSH_DELAY_MS. */
 export const PUSH_DELAY_MS = 500;
-/** A channel stops pushing after this many failed pushes in a row (e.g. an outdated native plugin). */
+/** A channel stops auto-retrying after this many transient failures in a row (resumes on next log or flush). */
 const MAX_FAILED_PUSHES = 3;
 const GLOBAL_KEY = '__gleapWebViewLogCapture';
 /** Plugin calls that can lead to a report: the latest logs are pushed right before them. */
@@ -185,7 +186,7 @@ export class WebViewLogCapture {
         }
         return true;
     }
-    markDirty(channel) {
+    markDirty(channel, delayMs = PUSH_DELAY_MS) {
         channel.isDirty = true;
         if (channel.timer !== null || !this.canPush(channel)) {
             return;
@@ -194,7 +195,7 @@ export class WebViewLogCapture {
             channel.timer = runOutsideZone(() => setTimeout(() => {
                 channel.timer = null;
                 this.flushChannel(channel);
-            }, PUSH_DELAY_MS));
+            }, delayMs));
         }
         catch (e) {
             channel.timer = null;
@@ -230,20 +231,23 @@ export class WebViewLogCapture {
         try {
             return Promise.resolve(push).then(() => {
                 channel.failures = 0;
-            }, () => this.onPushFailed(channel));
+            }, (error) => this.onPushFailed(channel, error));
         }
         catch (e) {
-            this.onPushFailed(channel);
+            this.onPushFailed(channel, e);
             return Promise.resolve();
         }
     }
-    onPushFailed(channel) {
-        channel.failures++;
-        if (channel.failures >= MAX_FAILED_PUSHES) {
+    onPushFailed(channel, error) {
+        if (isUnimplemented(error)) {
             channel.isStopped = true;
             return;
         }
-        this.markDirty(channel);
+        channel.failures++;
+        channel.isDirty = true;
+        if (channel.failures < MAX_FAILED_PUSHES) {
+            this.markDirty(channel, PUSH_DELAY_MS * (1 << channel.failures));
+        }
     }
     /** Redacted copies of the buffered entries; unchanged entries reuse their previous copy. */
     buildNetworkLogs() {
@@ -325,6 +329,7 @@ export function wrapPluginWithLogCapture(plugin, capture) {
                     return before(() => capture.disableConsole());
                 default:
                     if (FLUSH_BEFORE_METHODS.indexOf(property) > -1) {
+                        // The pushes start before the call does, and Capacitor delivers calls in order: no need to wait.
                         return before(() => capture.flushNow());
                     }
                     return value;

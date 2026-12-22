@@ -32,12 +32,21 @@ export function createUserJwtProviderSetter(plugin) {
         }
         currentProvider = provider;
         if (provider && !listening) {
-            listening = plugin.addListener('userJwtExpired', (data) => {
+            const pending = plugin.addListener('userJwtExpired', (data) => {
                 if (data && typeof data.requestId === 'string' && data.requestId) {
                     void answer(data.requestId);
                 }
             });
-            await listening;
+            listening = pending;
+            try {
+                await pending;
+            }
+            catch (e) {
+                if (listening === pending) {
+                    listening = null;
+                }
+                throw e;
+            }
         }
         try {
             await plugin.setUserJwtProviderEnabled({ enabled: provider !== null });

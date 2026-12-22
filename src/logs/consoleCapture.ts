@@ -9,6 +9,7 @@ import {
   isError,
   truncateLog,
 } from './format';
+import { scrubLogText } from './secretScrubber';
 
 export const MAX_CONSOLE_ENTRIES = 500;
 
@@ -90,7 +91,8 @@ export class ConsoleCapture {
     this.entries.push({
       date: new Date().toISOString(),
       priority,
-      log: truncateLog(text, priority === 'ERROR' ? MAX_ERROR_LOG_LENGTH : MAX_LOG_LENGTH),
+      // Scrubbed after the cut, so a secret split by the cut is still masked and a long line is scrubbed once.
+      log: scrubLogText(truncateLog(text, priority === 'ERROR' ? MAX_ERROR_LOG_LENGTH : MAX_LOG_LENGTH)),
     });
     if (this.entries.length > MAX_CONSOLE_ENTRIES) {
       this.entries.splice(0, this.entries.length - MAX_CONSOLE_ENTRIES);

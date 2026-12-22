@@ -1,9 +1,13 @@
 package io.gleapplugins.capacitor;
 
 import android.Manifest;
-import android.os.Build;
+import android.app.Activity;
+import android.app.Application;
+import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Base64;
+import android.util.Log;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -16,7 +20,6 @@ import io.gleap.APPLICATIONTYPE;
 import io.gleap.Gleap;
 import io.gleap.GleapLogFlushHandler;
 import io.gleap.GleapLogLevel;
-import io.gleap.GleapNotInitialisedException;
 import io.gleap.GleapSessionProperties;
 import io.gleap.GleapUserJwtProvider;
 import io.gleap.SurveyType;
@@ -39,11 +42,9 @@ import io.gleap.callbacks.NotificationUnreadCountUpdatedCallback;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
-import java.util.ArrayList;
-import java.util.Base64;
 import java.util.HashMap;
 import java.util.Iterator;
-import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -57,11 +58,12 @@ import org.json.JSONObject;
     name = "Gleap",
     permissions = {
         @Permission(strings = { Manifest.permission.ACCESS_NETWORK_STATE }, alias = "network"),
-        @Permission(strings = { Manifest.permission.INTERNET }, alias = "internet"),
-        @Permission(strings = { Manifest.permission.WAKE_LOCK }, alias = "wakelock")
+        @Permission(strings = { Manifest.permission.INTERNET }, alias = "internet")
     }
 )
 public class GleapPlugin extends Plugin {
+
+    private static final String TAG = "GleapPlugin";
 
     private Gleap implementation;
     private final Map<String, GleapAgentToolResultCallback> pendingAgentToolExecutions = new ConcurrentHashMap<>();
@@ -71,6 +73,9 @@ public class GleapPlugin extends Plugin {
     private static final long USER_JWT_REQUEST_FORGET_MS = 15000;
     // The native SDK asks one token at a time, so more than a few pending requests are stale ones.
     private static final int USER_JWT_PENDING_MAX = 16;
+    // A tool may wait on the user for long (a payment, a file picker), so only this many unanswered runs bound it.
+    private static final int AGENT_TOOL_PENDING_MAX = 64;
+    private static final int LOG_FLUSH_PENDING_MAX = 32;
     // Network log settings from the last loaded config, for the WebView log capture.
     private volatile JSObject lastLogConfig;
     // Set by disableConsoleLogOverwrite: WebView console logs are no longer attached.
@@ -122,6 +127,68 @@ public class GleapPlugin extends Plugin {
         return result;
     }
 
+    @Override
+    protected void handleOnDestroy() {
+        mainHandler.removeCallbacksAndMessages(null);
+        for (Runnable done : pendingLogFlushes.values()) {
+            try {
+                done.run();
+            } catch (Exception ignore) {}
+        }
+        pendingLogFlushes.clear();
+        for (GleapUserJwtProvider.Callback callback : pendingUserJwtRequests.values()) {
+            try {
+                callback.onToken(null);
+            } catch (Exception ignore) {}
+        }
+        pendingUserJwtRequests.clear();
+        for (GleapAgentToolResultCallback callback : pendingAgentToolExecutions.values()) {
+            try {
+                callback.onResult("");
+            } catch (Exception ignore) {}
+        }
+        pendingAgentToolExecutions.clear();
+        super.handleOnDestroy();
+    }
+
+    private Application getApplicationContextSafe() {
+        Activity activity = getActivity();
+        if (activity != null && activity.getApplication() != null) {
+            return activity.getApplication();
+        }
+        Context context = getContext();
+        if (context != null) {
+            Context appContext = context.getApplicationContext();
+            if (appContext instanceof Application) {
+                return (Application) appContext;
+            }
+        }
+        return null;
+    }
+
+    private Context getAppContextSafe() {
+        Activity activity = getActivity();
+        if (activity != null && activity.getApplicationContext() != null) {
+            return activity.getApplicationContext();
+        }
+        Context context = getContext();
+        return context != null ? context.getApplicationContext() : null;
+    }
+
+    private static boolean getBoolOrDefault(PluginCall call, String key, boolean defaultValue) {
+        Boolean value = call.getBoolean(key);
+        return value != null ? value : defaultValue;
+    }
+
+    private static int getIntOrDefault(PluginCall call, String key, int defaultValue) {
+        Integer value = call.getInt(key);
+        return value != null ? value : defaultValue;
+    }
+
+    private static void rejectGleapError(PluginCall call, Exception ex) {
+        call.reject(ex.getMessage() != null ? ex.getMessage() : "Gleap call failed", ex);
+    }
+
     @PluginMethod
     public void initialize(PluginCall call) {
         // The Project ID: projectId, or the former name API_KEY (same value).
@@ -135,11 +202,17 @@ public class GleapPlugin extends Plugin {
             return;
         }
 
-        // Gleap.initialize(String, Application) takes the Project ID (formerly the SDK key).
-        Gleap.initialize(projectId, getActivity().getApplication());
+        Application application = getApplicationContextSafe();
+        if (application == null) {
+            call.reject("Application context is not available");
+            return;
+        }
 
-        // Set the application type
+        // Set the application type before initialize so the SDK knows it runs inside Capacitor from the start.
         Gleap.getInstance().setApplicationType(APPLICATIONTYPE.CAPACITOR);
+
+        // Gleap.initialize(String, Application) takes the Project ID (formerly the SDK key).
+        Gleap.initialize(projectId, application);
 
         registerLogFlushHandler();
 
@@ -171,7 +244,7 @@ public class GleapPlugin extends Plugin {
                 }
             );
         } catch (Exception | LinkageError ex) {
-            System.out.println(ex);
+            Log.w(TAG, "The Gleap Android SDK in this app predates this call", ex);
         }
     }
 
@@ -182,6 +255,14 @@ public class GleapPlugin extends Plugin {
         if (!hasListeners("flushLogs")) {
             done.run();
             return;
+        }
+        if (pendingLogFlushes.size() >= LOG_FLUSH_PENDING_MAX) {
+            for (Runnable staleDone : pendingLogFlushes.values()) {
+                try {
+                    staleDone.run();
+                } catch (Exception ignore) {}
+            }
+            pendingLogFlushes.clear();
         }
         final String flushId = UUID.randomUUID().toString();
         pendingLogFlushes.put(flushId, done);
@@ -364,21 +445,24 @@ public class GleapPlugin extends Plugin {
         }
         if (call.getData().has("avatar")) {
             sessionProperties.setAvatar(call.getString("avatar"));
-        }        
-        if (call.getData().has("sla")) {
-            sessionProperties.setSla(call.getDouble("sla"));
+        }
+        Double sla = call.getDouble("sla");
+        if (sla != null) {
+            sessionProperties.setSla(sla);
         }
         if (call.getData().has("companyId")) {
             sessionProperties.setCompanyId(call.getString("companyId"));
         }
-        if (call.getData().has("value")) {
-            sessionProperties.setValue(call.getDouble("value"));
+        Double value = call.getDouble("value");
+        if (value != null) {
+            sessionProperties.setValue(value);
         }
         if (call.getData().has("userHash")) {
             sessionProperties.setHash(call.getString("userHash"));
         }
-        if (call.getData().has("customData")) {
-            sessionProperties.setCustomData(call.getObject("customData"));
+        JSObject customData = call.getObject("customData");
+        if (customData != null) {
+            sessionProperties.setCustomData(customData);
         }
 
         String userId = call.getString("userId");
@@ -411,17 +495,20 @@ public class GleapPlugin extends Plugin {
         if (call.getData().has("avatar")) {
             sessionProperties.setAvatar(call.getString("avatar"));
         }
-        if (call.getData().has("sla")) {
-            sessionProperties.setSla(call.getDouble("sla"));
+        Double sla = call.getDouble("sla");
+        if (sla != null) {
+            sessionProperties.setSla(sla);
         }
         if (call.getData().has("companyId")) {
             sessionProperties.setCompanyId(call.getString("companyId"));
         }
-        if (call.getData().has("value")) {
-            sessionProperties.setValue(call.getDouble("value"));
+        Double value = call.getDouble("value");
+        if (value != null) {
+            sessionProperties.setValue(value);
         }
-        if (call.getData().has("customData")) {
-            sessionProperties.setCustomData(call.getObject("customData"));
+        JSObject customData = call.getObject("customData");
+        if (customData != null) {
+            sessionProperties.setCustomData(customData);
         }
 
         implementation.updateContact(sessionProperties);
@@ -504,6 +591,12 @@ public class GleapPlugin extends Plugin {
     public void setUserJwtProviderEnabled(PluginCall call) {
         if (!Boolean.TRUE.equals(call.getBoolean("enabled", false))) {
             Gleap.getInstance().setUserJwtProvider(null);
+            for (GleapUserJwtProvider.Callback pending : pendingUserJwtRequests.values()) {
+                try {
+                    pending.onToken(null);
+                } catch (Exception ignore) {}
+            }
+            pendingUserJwtRequests.clear();
             call.resolve();
             return;
         }
@@ -512,6 +605,11 @@ public class GleapPlugin extends Plugin {
             public void fetchToken(Callback callback) {
                 final String requestId = UUID.randomUUID().toString();
                 if (pendingUserJwtRequests.size() >= USER_JWT_PENDING_MAX) {
+                    for (GleapUserJwtProvider.Callback stale : pendingUserJwtRequests.values()) {
+                        try {
+                            stale.onToken(null);
+                        } catch (Exception ignore) {}
+                    }
                     pendingUserJwtRequests.clear();
                 }
                 pendingUserJwtRequests.put(requestId, callback);
@@ -545,31 +643,30 @@ public class GleapPlugin extends Plugin {
 
     @PluginMethod
     public void getIdentity(PluginCall call) {
-        // Build Json object and resolve success
-        JSObject ret = new JSObject();
-
+        // As on iOS and web: the user fields, and userId is "" for a guest.
+        JSObject identity = new JSObject();
         try {
             GleapSessionProperties userProps = implementation.getIdentity();
-
-            JSObject identityObj = new JSObject();
             if (userProps != null) {
-                identityObj.put("userId", userProps.getUserId());
-                identityObj.put("phone", userProps.getPhone());
-                identityObj.put("email", userProps.getEmail());
-                identityObj.put("name", userProps.getName());
-                identityObj.put("companyId", userProps.getCompanyId());
-                identityObj.put("companyName", userProps.getCompanyName());
-                identityObj.put("avatar", userProps.getAvatar());
-                identityObj.put("plan", userProps.getPlan());
-                identityObj.put("value", userProps.getValue());
-                identityObj.put("sla", userProps.getSla());
-                ret.put("identity", identityObj);
-            } else {
-                ret.put("identity", null);
+                identity.put("userId", userProps.getUserId());
+                identity.put("phone", userProps.getPhone());
+                identity.put("email", userProps.getEmail());
+                identity.put("name", userProps.getName());
+                identity.put("companyId", userProps.getCompanyId());
+                identity.put("companyName", userProps.getCompanyName());
+                identity.put("avatar", userProps.getAvatar());
+                identity.put("plan", userProps.getPlan());
+                identity.put("value", userProps.getValue());
+                identity.put("sla", userProps.getSla());
             }
         } catch (Exception ex) {
+            // No session yet: a guest.
         }
-
+        if (!(identity.opt("userId") instanceof String)) {
+            identity.put("userId", "");
+        }
+        JSObject ret = new JSObject();
+        ret.put("identity", identity);
         call.resolve(ret);
     }
 
@@ -728,7 +825,15 @@ public class GleapPlugin extends Plugin {
         implementation.registerAgentTool(name, new GleapAgentToolHandler() {
             @Override
             public void execute(JSONObject params, GleapAgentToolResultCallback callback) {
-                String executionId = UUID.randomUUID().toString();
+                if (pendingAgentToolExecutions.size() >= AGENT_TOOL_PENDING_MAX) {
+                    for (GleapAgentToolResultCallback stale : pendingAgentToolExecutions.values()) {
+                        try {
+                            stale.onResult("");
+                        } catch (Exception ignore) {}
+                    }
+                    pendingAgentToolExecutions.clear();
+                }
+                final String executionId = UUID.randomUUID().toString();
                 pendingAgentToolExecutions.put(executionId, callback);
 
                 JSObject eventData = new JSObject();
@@ -982,68 +1087,101 @@ public class GleapPlugin extends Plugin {
 
     @PluginMethod
     public void addAttachment(PluginCall call) {
-        if (!call.getData().has("base64data")) {
+        String base64file = call.getString("base64data");
+        if (base64file == null || base64file.trim().isEmpty()) {
             call.reject("No base64 file data provided");
             return;
         }
 
-        if (!call.getData().has("name")) {
+        String fileName = call.getString("name");
+        if (fileName == null || fileName.trim().isEmpty()) {
             call.reject("No file name provided");
             return;
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            try {
-                String fileName = call.getString("name");
-                String base64file = call.getString("base64data");
-
-                if (checkAllowedEndings(fileName)) {
-                    String[] splittedBase64File = base64file.split(",");
-                    byte[] data;
-                    if (splittedBase64File.length == 2) {
-                        data = Base64.getDecoder().decode(splittedBase64File[1]);
-                    } else {
-                        data = Base64.getDecoder().decode(splittedBase64File[0]);
-                    }
-
-                    String mimetype = extractMimeType(base64file);
-                    String[] splitted = mimetype.split("/");
-                    String fileNameConcated = fileName;
-                    if (splitted.length == 2 && !fileName.contains(".")) {
-                        fileNameConcated += "." + splitted[1];
-                    }
-
-                    File file = new File(getActivity().getApplication().getCacheDir() + "/" + fileNameConcated);
-                    if (!file.exists()) {
-                        file.createNewFile();
-                    }
-                    try (OutputStream stream = new FileOutputStream(file)) {
-                        stream.write(data);
-                    } catch (Exception e) {
-                        e.printStackTrace();
-                    }
-
-                    if (file.exists()) {
-                        implementation.addAttachment(file);
-                    } else {
-                        System.err.println("Gleap: The file does not exist.");
-                    }
-                }
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
+        Context appContext = getAppContextSafe();
+        // A folder of its own, so an attachment never overwrites one of the app's cache files.
+        File cacheDir = appContext != null ? new File(appContext.getCacheDir(), "gleap-attachments") : null;
+        if (cacheDir == null || (!cacheDir.isDirectory() && !cacheDir.mkdirs())) {
+            call.reject("Cache directory is not available");
+            return;
         }
 
-        // Build Json object and resolve success
-        JSObject ret = new JSObject();
-        ret.put("attachmentAdded", true);
-        call.resolve(ret);
+        try {
+            String trimmedBase64 = base64file.trim();
+            String encodedPayload = trimmedBase64;
+            if (trimmedBase64.toLowerCase(Locale.ROOT).startsWith("data:")) {
+                int commaIndex = trimmedBase64.indexOf(',');
+                if (commaIndex < 0) {
+                    call.reject("Invalid file data");
+                    return;
+                }
+                encodedPayload = trimmedBase64.substring(commaIndex + 1);
+            }
+
+            byte[] data = Base64.decode(encodedPayload, Base64.DEFAULT);
+            if (data == null || data.length == 0) {
+                call.reject("Invalid file data");
+                return;
+            }
+
+            String fileNameConcated = fileName.trim();
+            if (fileNameConcated.indexOf('/') >= 0 || fileNameConcated.indexOf('\\') >= 0) {
+                call.reject("Invalid file name");
+                return;
+            }
+
+            String mimetype = extractMimeType(trimmedBase64);
+            String[] splitted = mimetype.split("/");
+            if (splitted.length == 2 && !fileNameConcated.contains(".")) {
+                String ext = splitted[1];
+                int plusIndex = ext.indexOf('+');
+                if (plusIndex > 0) {
+                    ext = ext.substring(0, plusIndex);
+                }
+                fileNameConcated += "." + ext;
+            }
+
+            if (!checkAllowedEndings(fileNameConcated)) {
+                // Not an error the app has to handle: the attachment is skipped, as before.
+                JSObject skipped = new JSObject();
+                skipped.put("attachmentAdded", false);
+                call.resolve(skipped);
+                return;
+            }
+
+            File canonicalCacheDir = cacheDir.getCanonicalFile();
+            File file = new File(canonicalCacheDir, fileNameConcated).getCanonicalFile();
+            String cachePrefix = canonicalCacheDir.getPath();
+            if (!cachePrefix.endsWith(File.separator)) {
+                cachePrefix += File.separator;
+            }
+            if (!file.getPath().startsWith(cachePrefix) || !canonicalCacheDir.equals(file.getParentFile())) {
+                call.reject("Invalid file name");
+                return;
+            }
+
+            try (OutputStream stream = new FileOutputStream(file)) {
+                stream.write(data);
+            }
+
+            implementation.addAttachment(file);
+
+            // Build Json object and resolve success
+            JSObject ret = new JSObject();
+            ret.put("attachmentAdded", true);
+            call.resolve(ret);
+        } catch (IllegalArgumentException e) {
+            call.reject("Invalid base64 file data", e);
+        } catch (Exception e) {
+            call.reject("Failed to add attachment", e);
+        }
     }
 
     @PluginMethod
     public void setNotificationContainerOffset(PluginCall call) {
-        int x = call.getInt("x", 0);
-        int y = call.getInt("y", 0);
+        int x = getIntOrDefault(call, "x", 0);
+        int y = getIntOrDefault(call, "y", 0);
 
         implementation.setNotificationContainerOffset(x, y);
 
@@ -1055,7 +1193,7 @@ public class GleapPlugin extends Plugin {
 
     @PluginMethod
     public void setDisableInAppNotifications(PluginCall call) {
-        boolean disableInAppNotifications = call.getBoolean("disableInAppNotifications", false);
+        boolean disableInAppNotifications = getBoolOrDefault(call, "disableInAppNotifications", false);
 
         implementation.setDisableInAppNotifications(disableInAppNotifications);
 
@@ -1067,7 +1205,7 @@ public class GleapPlugin extends Plugin {
 
     @PluginMethod
     public void setDisableEnvData(PluginCall call) {
-        boolean disableEnvData = call.getBoolean("disableEnvData", false);
+        boolean disableEnvData = getBoolOrDefault(call, "disableEnvData", false);
 
         implementation.setDisableEnvData(disableEnvData);
 
@@ -1114,7 +1252,7 @@ public class GleapPlugin extends Plugin {
         try {
             implementation.setCaptureEnabled(enabled);
         } catch (Exception | LinkageError ex) {
-            System.out.println(ex);
+            Log.w(TAG, "The Gleap Android SDK in this app predates this call", ex);
         }
 
         JSObject ret = new JSObject();
@@ -1136,7 +1274,7 @@ public class GleapPlugin extends Plugin {
         try {
             implementation.setRemoteLogCollectionEnabled(enabled);
         } catch (Exception | LinkageError ex) {
-            System.out.println(ex);
+            Log.w(TAG, "The Gleap Android SDK in this app predates this call", ex);
         }
 
         JSObject ret = new JSObject();
@@ -1146,7 +1284,7 @@ public class GleapPlugin extends Plugin {
 
     @PluginMethod
     public void showFeedbackButton(PluginCall call) {
-        boolean show = call.getBoolean("show", false);
+        boolean show = getBoolOrDefault(call, "show", false);
 
         implementation.showFeedbackButton(show);
 
@@ -1264,244 +1402,293 @@ public class GleapPlugin extends Plugin {
     }
 
     @PluginMethod
-    public void isOpened(PluginCall call) throws GleapNotInitialisedException {
-        // Build Json object and resolve success
-        JSObject ret = new JSObject();
-        ret.put("isOpened", implementation.isOpened());
-        call.resolve(ret);
+    public void isOpened(PluginCall call) {
+        try {
+            // Build Json object and resolve success
+            JSObject ret = new JSObject();
+            ret.put("isOpened", implementation.isOpened());
+            call.resolve(ret);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
+        }
     }
 
     @PluginMethod
-    public void open(PluginCall call) throws GleapNotInitialisedException {
-        // Open widget
-        implementation.open();
+    public void open(PluginCall call) {
+        try {
+            // Open widget
+            implementation.open();
 
-        // Build Json object and resolve success
-        JSObject ret = new JSObject();
-        ret.put("openedWidget", true);
-        call.resolve(ret);
+            // Build Json object and resolve success
+            JSObject ret = new JSObject();
+            ret.put("openedWidget", true);
+            call.resolve(ret);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
+        }
     }
 
     @PluginMethod
-    public void openChecklists(PluginCall call) throws GleapNotInitialisedException {
-        boolean showBackButton = call.getBoolean("showBackButton", true);
+    public void openChecklists(PluginCall call) {
+        boolean showBackButton = getBoolOrDefault(call, "showBackButton", true);
+        try {
+            implementation.openChecklists(showBackButton);
 
-        implementation.openChecklists(showBackButton);
-
-        // Build Json object and resolve success
-        JSObject ret = new JSObject();
-        ret.put("opened", true);
-        call.resolve(ret);
+            // Build Json object and resolve success
+            JSObject ret = new JSObject();
+            ret.put("opened", true);
+            call.resolve(ret);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
+        }
     }
 
     @PluginMethod
-    public void openChecklist(PluginCall call) throws GleapNotInitialisedException {
+    public void openChecklist(PluginCall call) {
         String checklistId = call.getString("checklistId");
-        boolean showBackButton = call.getBoolean("showBackButton", true);
+        boolean showBackButton = getBoolOrDefault(call, "showBackButton", true);
+        try {
+            implementation.openChecklist(checklistId, showBackButton);
 
-        implementation.openChecklist(checklistId, showBackButton);
-
-        // Build Json object and resolve success
-        JSObject ret = new JSObject();
-        ret.put("opened", true);
-        call.resolve(ret);
+            // Build Json object and resolve success
+            JSObject ret = new JSObject();
+            ret.put("opened", true);
+            call.resolve(ret);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
+        }
     }
 
     @PluginMethod
-    public void startChecklist(PluginCall call) throws GleapNotInitialisedException {
+    public void startChecklist(PluginCall call) {
         String outboundId = call.getString("outboundId");
-        boolean showBackButton = call.getBoolean("showBackButton", true);
+        boolean showBackButton = getBoolOrDefault(call, "showBackButton", true);
+        try {
+            implementation.startChecklist(outboundId, showBackButton);
 
-        implementation.startChecklist(outboundId, showBackButton);
-
-        // Build Json object and resolve success
-        JSObject ret = new JSObject();
-        ret.put("opened", true);
-        call.resolve(ret);
+            // Build Json object and resolve success
+            JSObject ret = new JSObject();
+            ret.put("opened", true);
+            call.resolve(ret);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
+        }
     }
 
     @PluginMethod
-    public void openNews(PluginCall call) throws GleapNotInitialisedException {
-        boolean showBackButton = call.getBoolean("showBackButton", true);
+    public void openNews(PluginCall call) {
+        boolean showBackButton = getBoolOrDefault(call, "showBackButton", true);
+        try {
+            implementation.openNews(showBackButton);
 
-        implementation.openNews(showBackButton);
-
-        // Build Json object and resolve success
-        JSObject ret = new JSObject();
-        ret.put("openedNews", true);
-        call.resolve(ret);
+            // Build Json object and resolve success
+            JSObject ret = new JSObject();
+            ret.put("openedNews", true);
+            call.resolve(ret);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
+        }
     }
 
     @PluginMethod
-    public void openNewsArticle(PluginCall call) throws GleapNotInitialisedException {
+    public void openNewsArticle(PluginCall call) {
         String articleId = call.getString("articleId");
-        boolean showBackButton = call.getBoolean("showBackButton", true);
+        boolean showBackButton = getBoolOrDefault(call, "showBackButton", true);
+        try {
+            implementation.openNewsArticle(articleId, showBackButton);
 
-        implementation.openNewsArticle(articleId, showBackButton);
-
-        // Build Json object and resolve success
-        JSObject ret = new JSObject();
-        ret.put("opened", true);
-        call.resolve(ret);
+            // Build Json object and resolve success
+            JSObject ret = new JSObject();
+            ret.put("opened", true);
+            call.resolve(ret);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
+        }
     }
 
     @PluginMethod
-    public void openHelpCenter(PluginCall call) throws GleapNotInitialisedException {
-        boolean showBackButton = call.getBoolean("showBackButton", true);
+    public void openHelpCenter(PluginCall call) {
+        boolean showBackButton = getBoolOrDefault(call, "showBackButton", true);
+        try {
+            implementation.openHelpCenter(showBackButton);
 
-        implementation.openHelpCenter(showBackButton);
-
-        // Build Json object and resolve success
-        JSObject ret = new JSObject();
-        ret.put("opened", true);
-        call.resolve(ret);
+            // Build Json object and resolve success
+            JSObject ret = new JSObject();
+            ret.put("opened", true);
+            call.resolve(ret);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
+        }
     }
 
     @PluginMethod
-    public void askAI(PluginCall call) throws GleapNotInitialisedException {
+    public void askAI(PluginCall call) {
         // Open news
         String question = call.getString("question");
-        boolean showBackButton = call.getBoolean("showBackButton", true);
+        boolean showBackButton = getBoolOrDefault(call, "showBackButton", true);
+        try {
+            implementation.askAI(question, showBackButton);
 
-        implementation.askAI(question, showBackButton);
-
-        // Build Json object and resolve success
-        JSObject ret = new JSObject();
-        ret.put("opened", true);
-        call.resolve(ret);
+            // Build Json object and resolve success
+            JSObject ret = new JSObject();
+            ret.put("opened", true);
+            call.resolve(ret);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
+        }
     }
 
     @PluginMethod
-    public void openHelpCenterArticle(PluginCall call) throws GleapNotInitialisedException {
+    public void openHelpCenterArticle(PluginCall call) {
         // Open news
         String articleId = call.getString("articleId");
-        boolean showBackButton = call.getBoolean("showBackButton", true);
+        boolean showBackButton = getBoolOrDefault(call, "showBackButton", true);
+        try {
+            implementation.openHelpCenterArticle(articleId, showBackButton);
 
-        implementation.openHelpCenterArticle(articleId, showBackButton);
-
-        // Build Json object and resolve success
-        JSObject ret = new JSObject();
-        ret.put("opened", true);
-        call.resolve(ret);
+            // Build Json object and resolve success
+            JSObject ret = new JSObject();
+            ret.put("opened", true);
+            call.resolve(ret);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
+        }
     }
 
     @PluginMethod
-    public void openHelpCenterCollection(PluginCall call) throws GleapNotInitialisedException {
+    public void openHelpCenterCollection(PluginCall call) {
         // Open news
         String collectionId = call.getString("collectionId");
-        boolean showBackButton = call.getBoolean("showBackButton", true);
+        boolean showBackButton = getBoolOrDefault(call, "showBackButton", true);
+        try {
+            implementation.openHelpCenterCollection(collectionId, showBackButton);
 
-        implementation.openHelpCenterCollection(collectionId, showBackButton);
-
-        // Build Json object and resolve success
-        JSObject ret = new JSObject();
-        ret.put("opened", true);
-        call.resolve(ret);
+            // Build Json object and resolve success
+            JSObject ret = new JSObject();
+            ret.put("opened", true);
+            call.resolve(ret);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
+        }
     }
 
     @PluginMethod
-    public void searchHelpCenter(PluginCall call) throws GleapNotInitialisedException {
+    public void searchHelpCenter(PluginCall call) {
         // Open news
         String term = call.getString("term");
-        boolean showBackButton = call.getBoolean("showBackButton", true);
+        boolean showBackButton = getBoolOrDefault(call, "showBackButton", true);
+        try {
+            implementation.searchHelpCenter(term, showBackButton);
 
-        implementation.searchHelpCenter(term, showBackButton);
-
-        // Build Json object and resolve success
-        JSObject ret = new JSObject();
-        ret.put("opened", true);
-        call.resolve(ret);
-    }
-
-    @PluginMethod
-    public void openFeatureRequests(PluginCall call) throws GleapNotInitialisedException {
-        boolean showBackButton = call.getBoolean("showBackButton", true);
-
-        // Open feature requests
-        implementation.openFeatureRequests(showBackButton);
-
-        // Build Json object and resolve success
-        JSObject ret = new JSObject();
-        ret.put("openedFeatureRequests", true);
-        call.resolve(ret);
-    }
-
-    @PluginMethod
-    public void close(PluginCall call) throws GleapNotInitialisedException {
-        // Open widget
-        implementation.close();
-
-        // Build Json object and resolve success
-        JSObject ret = new JSObject();
-        ret.put("closedWidget", true);
-        call.resolve(ret);
-    }
-
-    @PluginMethod
-    public void startBot(PluginCall call) throws GleapNotInitialisedException {
-        if (!call.getData().has("botId")) {
-            call.reject("No feedback flow provided");
-            return;
+            // Build Json object and resolve success
+            JSObject ret = new JSObject();
+            ret.put("opened", true);
+            call.resolve(ret);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
         }
-
-        // Start bot
-        String botId = call.getString("botId");
-        boolean showBackButton = call.getBoolean("showBackButton", true);
-        implementation.startBot(botId, showBackButton);
-
-        // Build Json object and resolve success
-        JSObject ret = new JSObject();
-        ret.put("startedBot", true);
-        call.resolve(ret);
     }
 
     @PluginMethod
-    public void startFeedbackFlow(PluginCall call) throws GleapNotInitialisedException {
-        if (!call.getData().has("feedbackFlow")) {
-            call.reject("No feedback flow provided");
-            return;
+    public void openFeatureRequests(PluginCall call) {
+        boolean showBackButton = getBoolOrDefault(call, "showBackButton", true);
+        try {
+            // Open feature requests
+            implementation.openFeatureRequests(showBackButton);
+
+            // Build Json object and resolve success
+            JSObject ret = new JSObject();
+            ret.put("openedFeatureRequests", true);
+            call.resolve(ret);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
         }
-
-        // Start feedback flow
-        String feedbackFlow = call.getString("feedbackFlow");
-        boolean showBackButton = call.getBoolean("showBackButton", true);
-        implementation.startFeedbackFlow(feedbackFlow, showBackButton);
-
-        // Build Json object and resolve success
-        JSObject ret = new JSObject();
-        ret.put("startedFeedbackFlow", true);
-        call.resolve(ret);
     }
 
     @PluginMethod
-    public void startConversation(PluginCall call) throws GleapNotInitialisedException {
-        boolean showBackButton = call.getBoolean("showBackButton", true);
+    public void close(PluginCall call) {
+        try {
+            // Open widget
+            implementation.close();
 
-        // Start conversation
-        implementation.startConversation(showBackButton);
-
-        // Build Json object and resolve success
-        JSObject ret = new JSObject();
-        ret.put("conversationStarted", true);
-        call.resolve(ret);
+            // Build Json object and resolve success
+            JSObject ret = new JSObject();
+            ret.put("closedWidget", true);
+            call.resolve(ret);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
+        }
     }
 
     @PluginMethod
-    public void openConversations(PluginCall call) throws GleapNotInitialisedException {
-        boolean showBackButton = call.getBoolean("showBackButton", true);
+    public void startBot(PluginCall call) {
+        // Optional, as on iOS and web.
+        String botId = call.getString("botId", "");
+        boolean showBackButton = getBoolOrDefault(call, "showBackButton", true);
+        try {
+            implementation.startBot(botId, showBackButton);
 
-        // Start conversation
-        implementation.openConversations(showBackButton);
+            // Build Json object and resolve success
+            JSObject ret = new JSObject();
+            ret.put("startedBot", true);
+            call.resolve(ret);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
+        }
+    }
 
-        // Build Json object and resolve success
-        JSObject ret = new JSObject();
-        ret.put("conversationsOpened", true);
-        call.resolve(ret);
+    @PluginMethod
+    public void startFeedbackFlow(PluginCall call) {
+        // Optional, as on iOS and web.
+        String feedbackFlow = call.getString("feedbackFlow", "bugreporting");
+        boolean showBackButton = getBoolOrDefault(call, "showBackButton", true);
+        try {
+            implementation.startFeedbackFlow(feedbackFlow, showBackButton);
+
+            // Build Json object and resolve success
+            JSObject ret = new JSObject();
+            ret.put("startedFeedbackFlow", true);
+            call.resolve(ret);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
+        }
+    }
+
+    @PluginMethod
+    public void startConversation(PluginCall call) {
+        boolean showBackButton = getBoolOrDefault(call, "showBackButton", true);
+        try {
+            // Start conversation
+            implementation.startConversation(showBackButton);
+
+            // Build Json object and resolve success
+            JSObject ret = new JSObject();
+            ret.put("conversationStarted", true);
+            call.resolve(ret);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
+        }
+    }
+
+    @PluginMethod
+    public void openConversations(PluginCall call) {
+        boolean showBackButton = getBoolOrDefault(call, "showBackButton", true);
+        try {
+            // Start conversation
+            implementation.openConversations(showBackButton);
+
+            // Build Json object and resolve success
+            JSObject ret = new JSObject();
+            ret.put("conversationsOpened", true);
+            call.resolve(ret);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
+        }
     }
 
     // The name the plugin's TypeScript API uses for opening the conversations tab.
     @PluginMethod
-    public void openConversation(PluginCall call) throws GleapNotInitialisedException {
+    public void openConversation(PluginCall call) {
         openConversations(call);
     }
 
@@ -1524,21 +1711,20 @@ public class GleapPlugin extends Plugin {
     }
 
     @PluginMethod
-    public void startClassicForm(PluginCall call) throws GleapNotInitialisedException {
-        if (!call.getData().has("formId")) {
-            call.reject("No formId provided");
-            return;
+    public void startClassicForm(PluginCall call) {
+        // Optional, as on iOS.
+        boolean showBackButton = getBoolOrDefault(call, "showBackButton", true);
+        String formId = call.getString("formId", "bugreporting");
+        try {
+            implementation.startClassicForm(formId, showBackButton);
+
+            // Build Json object and resolve success
+            JSObject ret = new JSObject();
+            ret.put("classicFormStarted", true);
+            call.resolve(ret);
+        } catch (Exception ex) {
+            rejectGleapError(call, ex);
         }
-
-        // Start feedback flow
-        boolean showBackButton = call.getBoolean("showBackButton", true);
-        String formId = call.getString("formId");
-        implementation.startClassicForm(formId, showBackButton);
-
-        // Build Json object and resolve success
-        JSObject ret = new JSObject();
-        ret.put("classicFormStarted", true);
-        call.resolve(ret);
     }
 
     @PluginMethod
@@ -1727,25 +1913,27 @@ public class GleapPlugin extends Plugin {
      * @return MIME type string
      */
     private String extractMimeType(final String encoded) {
-        final Pattern mime = Pattern.compile("^data:([a-zA-Z0-9]+/[a-zA-Z0-9]+).*,.*");
+        final Pattern mime = Pattern.compile("^data:([a-zA-Z0-9]+/[a-zA-Z0-9+.-]+).*,.*", Pattern.CASE_INSENSITIVE);
         final Matcher matcher = mime.matcher(encoded);
         if (!matcher.find()) return "";
-        return matcher.group(1).toLowerCase();
+        return matcher.group(1).toLowerCase(Locale.ROOT);
     }
 
     private boolean checkAllowedEndings(String fileName) {
-        String[] fileType = fileName.split("\\.");
-        String[] allowedTypes = { "jpeg", "svg", "png", "mp4", "webp", "xml", "plain", "xml", "json" };
-        if (fileType.length <= 1) {
+        if (fileName == null) {
             return false;
         }
-        boolean found = false;
+        int lastDot = fileName.lastIndexOf('.');
+        if (lastDot < 0 || lastDot == fileName.length() - 1) {
+            return false;
+        }
+        String extension = fileName.substring(lastDot + 1).toLowerCase(Locale.ROOT);
+        String[] allowedTypes = { "jpg", "jpeg", "svg", "png", "mp4", "webp", "xml", "plain", "txt", "json" };
         for (String type : allowedTypes) {
-            if (type.equals(fileType[1])) {
-                found = true;
+            if (type.equals(extension)) {
+                return true;
             }
         }
-
-        return found;
+        return false;
     }
 }

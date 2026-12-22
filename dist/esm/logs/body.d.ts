@@ -8,7 +8,13 @@ export declare const BODY_PENDING = "[body pending]";
  * text: capture; unknown (no content type): capture when it decodes as UTF-8;
  * streaming / binary: never read, only a marker.
  */
-export declare type BodyKind = 'text' | 'unknown' | 'streaming' | 'binary';
+declare const BODY_KIND: {
+    readonly text: "text";
+    readonly unknown: "unknown";
+    readonly streaming: "streaming";
+    readonly binary: "binary";
+};
+export declare type BodyKind = (typeof BODY_KIND)[keyof typeof BODY_KIND];
 export declare function classifyContentType(contentType: unknown): BodyKind;
 export declare function markerForKind(kind: BodyKind): string | null;
 /** UTF-8 byte length without allocating an encoded copy. */
@@ -40,7 +46,9 @@ export declare function readStreamHead(stream: ReadableStream<Uint8Array>): Prom
 /** Reads the head of a blob (never the whole blob) and turns it into the logged text. */
 export declare function readBlobHead(blob: Blob, kind: BodyKind): Promise<string>;
 export declare function isBlob(value: unknown): value is Blob;
-export declare function isFormData(value: unknown): boolean;
+export declare function isFormData(value: unknown): value is FormData;
+/** FormData as JSON, so its fields can be redacted like a JSON body: text fields as text, files described. */
+export declare function summarizeFormData(form: FormData): string;
 export declare function isUrlSearchParams(value: unknown): value is URLSearchParams;
 export declare function isReadableStream(value: unknown): boolean;
 export declare function isDocument(value: unknown): boolean;
@@ -48,7 +56,7 @@ export declare function isDocument(value: unknown): boolean;
 export declare function toBytes(value: unknown): Uint8Array | null;
 /**
  * The logged request payload for a fetch/XHR body. Strings and buffers are captured synchronously;
- * blobs are read asynchronously (head only). Form data, streams and documents are not captured.
+ * blobs are read asynchronously (head only); form data is summarised. Streams and documents are not read.
  */
 export declare function captureRequestBody(body: unknown, kind: BodyKind): string | Promise<string>;
 /**
@@ -56,3 +64,4 @@ export declare function captureRequestBody(body: unknown, kind: BodyKind): strin
  * exceeds MAX_BODY_SIZE, so a huge response is not serialised in full.
  */
 export declare function stringifyJsonHead(value: unknown): string;
+export {};

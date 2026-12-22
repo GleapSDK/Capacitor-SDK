@@ -19,7 +19,9 @@ describe('the identity the plugin reports on the web', () => {
     ['an undefined userId', { userId: undefined, gleapId: 'gid-1', gleapHash: 'ghash-1', grant: null }],
     ['a null userId', { userId: null, gleapId: 'gid-1', gleapHash: 'ghash-1', grant: null }],
     ['a userId that is not text', { userId: 42, gleapId: 'gid-1', gleapHash: 'ghash-1', grant: null }],
+    ['a null session', null],
+    ['an undefined session', undefined],
   ])('reports an empty userId for a guest: %s', (_name, session) => {
-    expect(pluginIdentityOf(session as Record<string, unknown>)).toEqual({ userId: '' });
+    expect(pluginIdentityOf(session as Record<string, unknown> | null | undefined)).toEqual({ userId: '' });
   });
 });

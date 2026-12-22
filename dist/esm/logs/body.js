@@ -1,9 +1,20 @@
+import { hasOwn } from './networkHeaders';
 /** Maximum captured size per body (request payload or response text). */
 export const MAX_BODY_SIZE = 150000;
 export const BINARY_BODY_OMITTED = '[binary body omitted]';
 export const STREAMING_BODY_OMITTED = '[streaming body omitted]';
 export const BODY_NOT_CAPTURED = '[body not captured]';
 export const BODY_PENDING = '[body pending]';
+/**
+ * text: capture; unknown (no content type): capture when it decodes as UTF-8;
+ * streaming / binary: never read, only a marker.
+ */
+const BODY_KIND = {
+    text: 'text',
+    unknown: 'unknown',
+    streaming: 'streaming',
+    binary: 'binary',
+};
 const STREAMING_TYPES = [
     'text/event-stream',
     'application/x-ndjson',
@@ -50,8 +61,14 @@ export function utf8ByteLength(text) {
             bytes += 2;
         }
         else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
-            bytes += 4;
-            i++;
+            const next = text.charCodeAt(i + 1);
+            if (next >= 0xdc00 && next <= 0xdfff) {
+                bytes += 4;
+                i++;
+            }
+            else {
+                bytes += 3;
+            }
         }
         else {
             bytes += 3;
@@ -105,6 +122,9 @@ export function decodeUtf8(bytes, fatal, complete) {
  */
 export function bytesToBodyText(bytes, kind, complete, totalBytes) {
     const head = bytes.byteLength > MAX_BODY_SIZE ? bytes.subarray(0, MAX_BODY_SIZE) : bytes;
+    if (kind === BODY_KIND.unknown && head.indexOf(0) > -1) {
+        return BINARY_BODY_OMITTED;
+    }
     const cut = !complete || bytes.byteLength > MAX_BODY_SIZE;
     const text = decodeUtf8(head, kind === 'unknown', !cut);
     if (text === null) {
@@ -173,6 +193,19 @@ export function isBlob(value) {
 export function isFormData(value) {
     return typeof FormData !== 'undefined' && value instanceof FormData;
 }
+/** FormData as JSON, so its fields can be redacted like a JSON body: text fields as text, files described. */
+export function summarizeFormData(form) {
+    const summary = {};
+    form.forEach((value, name) => {
+        const text = typeof value === 'string'
+            ? value
+            : `[file ${value.name || 'blob'}, ${value.size} bytes${value.type ? `, ${value.type}` : ''}]`;
+        const existing = hasOwn(summary, name) ? summary[name] : undefined;
+        const next = existing === undefined ? text : Array.isArray(existing) ? [...existing, text] : [existing, text];
+        Object.defineProperty(summary, name, { value: next, enumerable: true, writable: true, configurable: true });
+    });
+    return capBodyText(JSON.stringify(summary));
+}
 export function isUrlSearchParams(value) {
     return typeof URLSearchParams !== 'undefined' && value instanceof URLSearchParams;
 }
@@ -197,7 +230,7 @@ export function toBytes(value) {
 }
 /**
  * The logged request payload for a fetch/XHR body. Strings and buffers are captured synchronously;
- * blobs are read asynchronously (head only). Form data, streams and documents are not captured.
+ * blobs are read asynchronously (head only); form data is summarised. Streams and documents are not read.
  */
 export function captureRequestBody(body, kind) {
     if (body === undefined || body === null) {
@@ -206,17 +239,24 @@ export function captureRequestBody(body, kind) {
     if (isReadableStream(body)) {
         return STREAMING_BODY_OMITTED;
     }
+    // Sent as multipart/form-data, which reads as binary: the fields are logged before that check.
+    if (isFormData(body)) {
+        return summarizeFormData(body);
+    }
     const marker = markerForKind(kind);
     if (marker) {
         return marker;
     }
     if (typeof body === 'string') {
+        if (kind === BODY_KIND.unknown && body.indexOf('\u0000') > -1) {
+            return BINARY_BODY_OMITTED;
+        }
         return capBodyText(body);
     }
     if (isUrlSearchParams(body)) {
         return capBodyText(body.toString());
     }
-    if (isFormData(body) || isDocument(body)) {
+    if (isDocument(body)) {
         return BODY_NOT_CAPTURED;
     }
     if (isBlob(body)) {

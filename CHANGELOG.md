@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+Fix (iOS): every plugin call runs the native SDK on the main thread; opening the widget and other UI calls no longer run on Capacitor's background queue.
+Fix (iOS): `getIdentity()` no longer returns the session's `gleapId` and `gleapHash`, and reports an empty `userId` for a guest, as on Android and web.
+Fix (iOS): a token request from `setUserJwtProvider` that the app never answers is dropped after 15 seconds, as on Android, and agent tool runs left unanswered are capped at 64, so they no longer pile up in memory.
+Fix (iOS): `addAttachment` accepts a `data:` URL and base64 with line breaks, and rejects data that decodes to nothing.
+Fix (Android): `getIdentity()` reports `{ userId: '' }` for a guest instead of `null`, as on iOS and web.
+Fix (Android): `startFeedbackFlow`, `startClassicForm` and `startBot` work without an id, as on iOS and web, instead of rejecting.
+Fix (Android): `identify` and `updateContact` no longer crash when `sla` or `value` is `null`.
+Fix (Android): `initialize` works when no activity is attached yet, and sets the Capacitor application type before the SDK starts.
+Fix (Android): `addAttachment` works on every Android version, accepts `.jpg` and `.txt` files and file names with more than one dot, writes into a folder of its own in the app's cache, rejects invalid base64 and answers `attachmentAdded: false` for a file type it skips.
+Fix (Android): the plugin no longer declares the unused wake lock permission.
+WebView logs (iOS and Android): secrets in console lines are masked (auth headers, cookies, passwords, API keys, tokens in URLs, JWTs, private keys).
+WebView logs (iOS and Android): network logs always mask the values of 16 credential headers, of token and password parameters in URLs and of the user name and password in a URL.
+WebView logs (iOS and Android): a body cut at the size limit is dropped when an ignored key in it holds an object or a list, so its contents cannot leak; a body with NUL bytes and no content type is logged as binary.
+WebView logs (iOS and Android): FormData request bodies are logged as their text fields plus a description of each file.
+WebView logs (iOS and Android): a failed log push no longer stops log capture for the rest of the session.
+Fix (web): `getIdentity()` reports an empty `userId` when the JavaScript SDK has no session yet.
+Fix: `setUserJwtProvider` can be called again after registering its listener failed.
+
 ## 19.12.1
 Fix (Android): switch `proguard-android.txt` to `proguard-android-optimize.txt` in `android/build.gradle` so apps on Capacitor 9 / Android Gradle Plugin 9 build cleanly (still compatible with Capacitor 7 and 8).
 
